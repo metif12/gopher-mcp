@@ -54,10 +54,7 @@ fn test_mcp_streamable_http_end_to_end() {
 		gopher.stop_server()
 	}
 	port := free_port() or { panic(err.msg()) }
-	mut bin := os.getenv('GOPHER_MCP_BIN')
-	if bin == '' {
-		bin = 'C:\\Users\\MR\\Projects\\gopher-mcp\\gopher-mcp.exe'
-	}
+	bin := testsupport.mcp_bin_path()
 	mut proc := os.new_process(bin)
 	proc.set_args(['--allow-private', '--http', '127.0.0.1:${port}'])
 	proc.run()

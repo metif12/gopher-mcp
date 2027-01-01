@@ -3,6 +3,7 @@ module testsupport
 
 import net
 import net.ssl
+import os
 import strings
 import sync
 import time
@@ -110,6 +111,19 @@ fn (mut s MockServer) record(req string) {
 	s.mu.lock()
 	s.requests << req
 	s.mu.unlock()
+}
+
+// mcp_bin_path locates the built server executable for e2e tests.
+pub fn mcp_bin_path() string {
+	env := os.getenv('GOPHER_MCP_BIN')
+	if env != '' {
+		return env
+	}
+	$if windows {
+		return '${@VMODROOT}/gopher-mcp.exe'
+	} $else {
+		return '${@VMODROOT}/gopher-mcp'
+	}
 }
 
 // rpc_line builds a JSON-RPC 2.0 request for e2e tests.

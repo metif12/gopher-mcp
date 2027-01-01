@@ -50,10 +50,7 @@ struct TextContent {
 }
 
 fn start_rpc_session(extra_args []string) !&RpcSession {
-	mut bin := os.getenv('GOPHER_MCP_BIN')
-	if bin == '' {
-		bin = 'C:\\Users\\MR\\Projects\\gopher-mcp\\gopher-mcp.exe'
-	}
+	bin := testsupport.mcp_bin_path()
 	if !os.exists(bin) {
 		return error('binary not found: ${bin}; build it before running e2e tests')
 	}

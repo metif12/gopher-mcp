@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install V
-        uses: vlang/setup-v@v2
+        uses: vlang/setup-v@v1.7
         with:
           version: master
       - name: Build

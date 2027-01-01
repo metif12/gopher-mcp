@@ -24,9 +24,14 @@ fn test_parse_gopher_url_basics() {
 	assert custom.selector == '/search'
 	assert custom.query == 'hello world'
 
-	tls := parse_gopher_url('gophers://example.org:443/0doc.txt')!
+	tls := parse_gopher_url('gophers://example.org/0doc.txt')!
 	assert tls.scheme == 'gophers'
 	assert tls.port == 443
+	assert tls.item_type == `0`
+	assert tls.selector == 'doc.txt'
+
+	tls_explicit := parse_gopher_url('gophers://example.org:70/0doc.txt')!
+	assert tls_explicit.port == 70
 	assert tls.item_type == `0`
 	assert tls.selector == 'doc.txt'
 

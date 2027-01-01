@@ -20,7 +20,11 @@ Flags:
   --allow-host host[:port]       allow a specific host (repeatable)
   --allow-insecure-tls           skip TLS certificate verification (testing only)
   --tls-ca <path>                PEM bundle for gophers:// certificate verification
+  --socks5 host:port             route all gopher TCP connections through a SOCKS5 proxy (e.g. Tor)
+  --cache-dir <path>             persistent crawl cache and resume state
+  --cache-ttl-s <seconds>        cache entry lifetime (default 300; 0 = no expiry)
   --http <addr>                  serve Streamable HTTP instead of stdio
+  --gateway <addr>               also serve an HTTP-to-Gopher gateway at /gopher
   --connect-timeout-ms <ms>      connect timeout (default 5000)
   --read-timeout-ms <ms>         read timeout (default 10000)
   --max-bytes <n>                max body bytes (default 262144)
@@ -50,11 +54,19 @@ fn apply_env(p Policy) {
 	if p.tls_ca != '' {
 		os.setenv('GOPHER_MCP_TLS_CA', p.tls_ca, true)
 	}
+	if p.socks5 != '' {
+		os.setenv('GOPHER_MCP_SOCKS5', p.socks5, true)
+	}
+	if p.cache_dir != '' {
+		os.setenv('GOPHER_MCP_CACHE_DIR', p.cache_dir, true)
+		os.setenv('GOPHER_MCP_CACHE_TTL_S', p.cache_ttl_s.str(), true)
+	}
 }
 
 fn main() {
 	mut p := policy_from_env()
 	mut http_addr := ''
+	mut gateway_addr := ''
 	mut positional := []string{}
 	args := os.args[1..]
 	for i := 0; i < args.len; i++ {
@@ -71,8 +83,20 @@ fn main() {
 		} else if a == '--tls-ca' && has_val {
 			p.tls_ca = val
 			i++
+		} else if a == '--socks5' && has_val {
+			p.socks5 = val
+			i++
+		} else if a == '--cache-dir' && has_val {
+			p.cache_dir = val
+			i++
+		} else if a == '--cache-ttl-s' && has_val {
+			p.cache_ttl_s = i64_opt(val, p.cache_ttl_s)
+			i++
 		} else if a == '--http' && has_val {
 			http_addr = val
+			i++
+		} else if a == '--gateway' && has_val {
+			gateway_addr = val
 			i++
 		} else if a == '--connect-timeout-ms' && has_val {
 			p.connect_timeout = time_ms(val, p.connect_timeout)
@@ -107,29 +131,25 @@ fn main() {
 	}
 	apply_env(p)
 	cmd := if positional.len > 0 { positional[0] } else { 'serve' }
-	c := Client{ policy: p }
+	if cmd == 'serve' && gateway_addr != '' && http_addr == '' {
+		spawn serve_stdio_mcp()
+		run_gateway(gateway_addr, p)
+		return
+	}
+	if gateway_addr != '' {
+		spawn run_gateway(gateway_addr, p)
+	}
+	c := if p.cache_dir != '' {
+		Client{ policy: p, cache: Cache{ dir: p.cache_dir, ttl: p.cache_ttl_s } }
+	} else {
+		Client{ policy: p }
+	}
 	match cmd {
 		'serve' {
-			mut server := mcp.new_server(
-				name:         'gopher-mcp'
-				version:      version
-				description:  'RFC 1436 and Gopher+ gopher hole browsing, reading and searching for agents'
-				instructions: 'Use gopher_browse for directories, gopher_read for text/binary files, gopher_search for type-7 search servers, gopher_find for crawling, gopher_info for Gopher+ metadata, and gopher_fetch for any gopher:// URL.'
-			)
-			register_tools(mut server) or {
-				eprintln('failed to register tools: ${err.msg()}')
-				exit(1)
-			}
 			if http_addr != '' {
-				server.serve_http(http_addr) or {
-					eprintln('http server error: ${err.msg()}')
-					exit(1)
-				}
+				serve_http_mcp(http_addr)
 			} else {
-				server.serve_stdio() or {
-					eprintln('stdio server error: ${err.msg()}')
-					exit(1)
-				}
+				serve_stdio_mcp()
 			}
 		}
 		'browse', 'read', 'search', 'find', 'info', 'cso' {
@@ -140,6 +160,36 @@ fn main() {
 			print_usage()
 			exit(2)
 		}
+	}
+}
+
+fn new_mcp_server() mcp.Server {
+	mut server := mcp.new_server(
+		name:         'gopher-mcp'
+		version:      version
+		description:  'RFC 1436 and Gopher+ gopher hole browsing, reading and searching for agents'
+		instructions: 'Use gopher_browse for directories, gopher_read for text/binary files, gopher_search for type-7 search servers, gopher_find for crawling, gopher_info for Gopher+ metadata, and gopher_fetch for any gopher:// URL.'
+	)
+	register_tools(mut server) or {
+		eprintln('failed to register tools: ${err.msg()}')
+		exit(1)
+	}
+	return server
+}
+
+fn serve_stdio_mcp() {
+	mut server := new_mcp_server()
+	server.serve_stdio() or {
+		eprintln('stdio server error: ${err.msg()}')
+		exit(1)
+	}
+}
+
+fn serve_http_mcp(addr string) {
+	mut server := new_mcp_server()
+	server.serve_http(addr) or {
+		eprintln('http server error: ${err.msg()}')
+		exit(1)
 	}
 }
 
@@ -204,6 +254,10 @@ fn die(msg string) {
 
 fn int_opt(s string, fallback int) int {
 	return strconv.atoi(s) or { fallback }
+}
+
+fn i64_opt(s string, fallback i64) i64 {
+	return strconv.parse_int(s, 10, 64) or { fallback }
 }
 
 fn time_ms(s string, fallback time.Duration) time.Duration {

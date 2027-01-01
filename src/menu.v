@@ -159,6 +159,21 @@ pub mut:
 	lines []string
 }
 
+pub struct PlusAuth {
+pub:
+	scheme  string
+	details string
+	raw     string
+}
+
+pub struct PlusInfoItem {
+pub:
+	item  MenuItem
+	attrs map[string]string
+pub mut:
+	blocks []PlusBlock
+}
+
 pub struct PlusResponse {
 pub:
 	status      u8
@@ -167,7 +182,9 @@ pub:
 	views       []MenuItem
 	admin       map[string]string
 	admin_extra []string
-	auth        []string
+	auth        []PlusAuth
+	auth_raw    []string
+	info_items  []PlusInfoItem
 	info_menu   ?Menu
 	truncated   bool
 }
@@ -226,7 +243,9 @@ pub fn parse_plus(data string, max_lines int, base_host string, base_port u16) !
 	mut views := []MenuItem{}
 	mut admin := map[string]string{}
 	mut admin_extra := []string{}
-	mut auth := []string{}
+	mut auth := []PlusAuth{}
+	mut auth_raw := []string{}
+	mut info_items := []PlusInfoItem{}
 	mut info_menu := ?Menu(none)
 	for blk in blocks {
 		match blk.name {
@@ -240,6 +259,7 @@ pub fn parse_plus(data string, max_lines int, base_host string, base_port u16) !
 			'+INFO:' {
 				body := blk.lines.join('\r\n') + '\r\n.\r\n'
 				info_menu = parse_menu(body, base_host, base_port, max_lines) or { Menu{} }
+				info_items = parse_plus_info_items(blk.lines, base_host, base_port)
 			}
 			'+ADMIN:' {
 				for line in blk.lines {
@@ -255,7 +275,10 @@ pub fn parse_plus(data string, max_lines int, base_host string, base_port u16) !
 				}
 			}
 			'+AUTH:' {
-				auth = blk.lines.clone()
+				auth_raw = blk.lines.clone()
+				for line in blk.lines {
+					auth << parse_plus_auth(line)
+				}
 			}
 			else {}
 		}
@@ -268,9 +291,80 @@ pub fn parse_plus(data string, max_lines int, base_host string, base_port u16) !
 		admin:       admin
 		admin_extra: admin_extra
 		auth:        auth
+		auth_raw:    auth_raw
+		info_items:  info_items
 		info_menu:   info_menu
 		truncated:   truncated
 	}
+}
+
+fn parse_plus_auth(line string) PlusAuth {
+	tab := line.index('\t') or { -1 }
+	if tab >= 0 {
+		return PlusAuth{
+			scheme:  line[..tab].trim_space()
+			details: line[tab + 1..].trim_space()
+			raw:     line
+		}
+	}
+	colon := line.index(':') or { -1 }
+	if colon >= 0 {
+		return PlusAuth{
+			scheme:  line[..colon].trim_space()
+			details: line[colon + 1..].trim_space()
+			raw:     line
+		}
+	}
+	return PlusAuth{ scheme: line.trim_space(), raw: line }
+}
+
+// parse_plus_info_items parses +INFO: menu lines and their nested attribute
+// blocks (+ADMIN:, +VIEWS:, +ABSTRACT:) including tab-delimited Gopher+ extras.
+fn parse_plus_info_items(lines []string, base_host string, base_port u16) []PlusInfoItem {
+	mut items := []PlusInfoItem{}
+	mut sub := PlusBlock{}
+	mut in_sub := false
+	for line in lines {
+		if new_item := parse_menu_line(line, base_host, base_port) {
+			if in_sub && sub.name != '' {
+				mut prev := items[items.len - 1]
+				prev.blocks << sub
+				items[items.len - 1] = prev
+				in_sub = false
+			}
+			mut attrs := map[string]string{}
+			fields := new_item.extra.split('\t')
+			for i := 0; i + 1 < fields.len; i += 2 {
+				if fields[i] != '' {
+					attrs[fields[i]] = fields[i + 1]
+				}
+			}
+			items << PlusInfoItem{
+				item:  new_item
+				attrs: attrs
+			}
+			continue
+		}
+		if line.len > 2 && line.starts_with('+') && line.ends_with(':') {
+			if in_sub && sub.name != '' && items.len > 0 {
+				mut prev := items[items.len - 1]
+				prev.blocks << sub
+				items[items.len - 1] = prev
+			}
+			sub = PlusBlock{ name: line }
+			in_sub = true
+			continue
+		}
+		if in_sub && items.len > 0 {
+			sub.lines << unstuff_dot(line)
+		}
+	}
+	if in_sub && sub.name != '' && items.len > 0 {
+		mut prev := items[items.len - 1]
+		prev.blocks << sub
+		items[items.len - 1] = prev
+	}
+	return items
 }
 
 // render_menu formats a menu as agent-readable Markdown-like lines.

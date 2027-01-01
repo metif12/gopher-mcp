@@ -22,6 +22,9 @@ pub mut:
 	max_nodes       int
 	tls_insecure    bool
 	tls_ca          string
+	socks5          string
+	cache_dir       string
+	cache_ttl_s     i64
 }
 
 // with_allow_private returns a copy of the policy that permits private targets.
@@ -82,6 +85,9 @@ pub fn policy_from_env() Policy {
 		max_nodes:       if max_nodes > 0 { max_nodes } else { p.max_nodes }
 		tls_insecure:    os.getenv('GOPHER_MCP_TLS_INSECURE') == '1'
 		tls_ca:          os.getenv('GOPHER_MCP_TLS_CA')
+		socks5:          os.getenv('GOPHER_MCP_SOCKS5')
+		cache_dir:       os.getenv('GOPHER_MCP_CACHE_DIR')
+		cache_ttl_s:     env_int('GOPHER_MCP_CACHE_TTL_S', 300)
 	}
 }
 
@@ -230,6 +236,57 @@ mut:
 	closed bool
 }
 
+fn read_exact(mut conn net.TcpConn, n int) ![]u8 {
+	mut out := []u8{len: n}
+	mut got := 0
+	for got < n {
+		mut chunk := out[got..n].clone()
+		read := conn.read(mut chunk) or { return err }
+		if read <= 0 {
+			return error('SOCKS5 proxy closed connection unexpectedly')
+		}
+		for i := 0; i < read; i++ {
+			out[got + i] = chunk[i]
+		}
+		got += read
+	}
+	return out
+}
+
+// socks5_connect performs an RFC 1928 SOCKS5 handshake (no authentication)
+// using a domain name so TLS hostname verification still sees the real host.
+fn socks5_connect(mut conn net.TcpConn, host string, port u16) ! {
+	if host.len == 0 || host.len > 255 {
+		return error('invalid host for SOCKS5: ${host}')
+	}
+	conn.write_string('\x05\x01\x00')!
+	greeting := read_exact(mut conn, 2)!
+	if greeting[0] != 5 || greeting[1] != 0 {
+		return error('SOCKS5 proxy rejected no-auth greeting (${greeting[0]}, ${greeting[1]})')
+	}
+	mut req := []u8{cap: 7 + host.len}
+	req << [u8(5), 1, 0, 3, u8(host.len)]
+	req << host.bytes()
+	req << u8(port >> 8)
+	req << u8(port & 0xff)
+	conn.write_string(req.bytestr())!
+	mut hdr := read_exact(mut conn, 4)!
+	if hdr[0] != 5 || hdr[1] != 0 {
+		return error('SOCKS5 connect failed with reply code ${hdr[1]}')
+	}
+	mut addr_len := 0
+	match hdr[3] {
+		1 { addr_len = 4 }
+		3 {
+			mut lenbuf := read_exact(mut conn, 1)!
+			addr_len = int(lenbuf[0])
+		}
+		4 { addr_len = 16 }
+		else { return error('SOCKS5 unknown address type ${hdr[3]}') }
+	}
+	_ = read_exact(mut conn, addr_len + 2)!
+}
+
 // dial_conn opens a plaintext gopher or TLS gophers connection, dialing only
 // addresses validated by the policy to avoid DNS rebinding.
 pub fn (p Policy) dial_conn(host string, port u16, use_tls bool) !Conn {
@@ -237,16 +294,33 @@ pub fn (p Policy) dial_conn(host string, port u16, use_tls bool) !Conn {
 	deadline := time.now().add(p.connect_timeout)
 	mut last_err := 'no addresses'
 	for ip in addrs {
-		target := if ip.contains(':') { '[${ip}]:${port}' } else { '${ip}:${port}' }
-		mut tcp := net.dial_tcp_with_deadline(target, deadline) or {
-			last_err = err.msg()
-			continue
+		mut tcp := ?&net.TcpConn(none)
+		if p.socks5 != '' {
+			mut proxy := net.dial_tcp_with_deadline(p.socks5, deadline) or {
+				last_err = err.msg()
+				continue
+			}
+			proxy.set_read_timeout(p.read_timeout)
+			proxy.set_write_timeout(p.read_timeout)
+			socks5_connect(mut proxy, host, port) or {
+				proxy.close() or {}
+				return error('SOCKS5 connect to ${host}:${port} failed: ${err.msg()}')
+			}
+			tcp = proxy
+		} else {
+			target := if ip.contains(':') { '[${ip}]:${port}' } else { '${ip}:${port}' }
+			mut direct := net.dial_tcp_with_deadline(target, deadline) or {
+				last_err = err.msg()
+				continue
+			}
+			direct.set_read_timeout(p.read_timeout)
+			direct.set_write_timeout(p.read_timeout)
+			tcp = direct
 		}
-		tcp.set_read_timeout(p.read_timeout)
-		tcp.set_write_timeout(p.read_timeout)
+		mut tcp_conn := tcp or { continue }
 		if !use_tls {
 			return Conn{
-				tcp: tcp
+				tcp: tcp_conn
 				buf: []u8{cap: 1024}
 			}
 		}
@@ -256,10 +330,10 @@ pub fn (p Policy) dial_conn(host string, port u16, use_tls bool) !Conn {
 			read_timeout:  p.read_timeout
 			write_timeout: p.read_timeout
 		}) or {
-			tcp.close() or {}
+			tcp_conn.close() or {}
 			return error('TLS setup failed for ${host}: ${err.msg()}')
 		}
-		tls_conn.connect(mut tcp, host) or {
+		tls_conn.connect(mut tcp_conn, host) or {
 			return error('TLS handshake failed for ${host}: ${err.msg()}')
 		}
 		return Conn{
@@ -418,6 +492,12 @@ pub fn (p Policy) summary() string {
 	b.write_string(' tls_insecure=${p.tls_insecure}')
 	if p.tls_ca != '' {
 		b.write_string(' tls_ca=${p.tls_ca}')
+	}
+	if p.socks5 != '' {
+		b.write_string(' socks5=${p.socks5}')
+	}
+	if p.cache_dir != '' {
+		b.write_string(' cache_dir=${p.cache_dir} cache_ttl_s=${p.cache_ttl_s}')
 	}
 	return b.str()
 }

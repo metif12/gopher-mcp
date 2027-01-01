@@ -10,9 +10,9 @@ pub:
 	host      string
 	port      u16
 	item_type u8
-	selector  string
 pub mut:
-	query string
+	selector string
+	query    string
 }
 
 // parse_gopher_url parses a gopher:// or gophers:// URL into its RFC 1436 parts.
@@ -46,7 +46,11 @@ pub fn parse_gopher_url(raw string) !GopherURL {
 	if port == 0 && authority.ends_with(':0') {
 		return error('invalid port 0 in gopher URL')
 	}
-	p := if port == 0 { u16(70) } else { port }
+	p := if port == 0 {
+		if scheme == 'gophers' { u16(443) } else { u16(70) }
+	} else {
+		port
+	}
 	mut path := path_query
 	mut query := ''
 	if qidx := path_query.index('?') {

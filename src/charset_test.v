@@ -16,7 +16,19 @@ fn test_charset_decoding() {
 	text5, enc5 := decode_charset('caf\xe9', 'auto')!
 	assert text5 == 'café' && enc5 == 'cp1252'
 
-	decode_charset('x', 'koi8-r') or { assert err.msg().contains('unknown encoding') }
+	text6, enc6 := decode_charset('\xef\xf0\xe8\xe2\xe5\xf2', 'cp1251')!
+	assert text6 == 'привет' && enc6 == 'cp1251'
+
+	text7, enc7 := decode_charset('\xc0\xc1\xc2', 'koi8-r')!
+	assert text7 == 'юаб' && enc7 == 'koi8-r'
+
+	text8, enc8 := decode_charset('\xa1\xa3\xa6', 'iso-8859-2')!
+	assert text8 == 'ĄŁŚ' && enc8 == 'iso-8859-2'
+
+	text9, enc9 := decode_charset('\xc1\xc2\xc3\x40', 'cp037')!
+	assert text9 == 'ABC ' && enc9 == 'cp037'
+
+	decode_charset('x', 'unknown-enc') or { assert err.msg().contains('unknown encoding') }
 }
 
 fn test_magic_mime_detection() {

@@ -63,6 +63,29 @@ fn test_parse_plus_blocks() {
 	assert res.blocks[1].name == '+ADMIN:'
 	assert !res.truncated
 
+	rich := '+\tOK\r\n' +
+		'+INFO:\r\n' +
+		'0Doc\t/doc\tex.org\t70\t!\t1\t$\ttext/plain\r\n' +
+		'+VIEWS:\r\n' +
+		'  text/plain: <10k>\r\n' +
+		'.\r\n' +
+		'+AUTH:\r\n' +
+		'kerberos\trealm=EXAMPLE.ORG\r\n' +
+		'Admin: none\r\n' +
+		'.\r\n' +
+		'.\r\n'
+	rp := parse_plus(rich, 100, 'ex.org', 70)!
+	assert rp.info_items.len == 1
+	assert rp.info_items[0].item.name == 'Doc'
+	assert rp.info_items[0].attrs['!'] == '1'
+	assert rp.info_items[0].attrs['$'] == 'text/plain'
+	assert rp.info_items[0].blocks.len == 1
+	assert rp.info_items[0].blocks[0].name == '+VIEWS:'
+	assert rp.auth.len == 2
+	assert rp.auth[0].scheme == 'kerberos'
+	assert rp.auth[0].details == 'realm=EXAMPLE.ORG'
+	assert rp.auth[1].scheme == 'Admin'
+
 	fallback := parse_plus('!\tnot Gopher+\r\n', 100, 'ex.org', 70)!
 	assert fallback.status == `!`
 	assert fallback.message == 'not Gopher+'

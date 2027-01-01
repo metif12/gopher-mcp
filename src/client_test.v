@@ -1,6 +1,7 @@
 module main
 
 import encoding.base64
+import os
 import testsupport
 import time
 
@@ -304,4 +305,73 @@ fn test_client_tls_validated_and_insecure() {
 	c_insecure := Client{ policy: insecure }
 	res2 := c_insecure.fetch('gophers://localhost:${s.port_number()}/0readme.txt', FetchOptions{})!
 	assert res2.format == 'text'
+}
+
+fn test_client_gopher_plus_dollar_suffix() {
+	mut s := testsupport.start_mock_server(false)!
+	defer {
+		s.stop_server()
+	}
+	c := Client{ policy: default_policy().with_allow_private() }
+	res := c.fetch('gopher://127.0.0.1:${s.port_number()}/1plus$', FetchOptions{})!
+	assert res.format == 'plus'
+	p := res.plus or { panic('expected plus') }
+	assert p.status == `+`
+	assert p.views.len == 2
+	assert 'plus\t$' in s.seen_requests()
+}
+
+fn test_client_cache_and_resume() {
+	mut s := testsupport.start_mock_server(false)!
+	defer {
+		s.stop_server()
+	}
+	cache_dir := os.join_path(os.temp_dir(), 'gopher-mcp-cache-test-${s.port_number()}')
+	os.rmdir_all(cache_dir) or {}
+	defer {
+		os.rmdir_all(cache_dir) or {}
+	}
+	p := default_policy().with_allow_private()
+	cache := Cache{ dir: cache_dir, ttl: 60 }
+	c := Client{ policy: p, cache: cache }
+	url := 'gopher://127.0.0.1:${s.port_number()}/1'
+	first := c.fetch(url, FetchOptions{ use_cache: true })!
+	assert first.format == 'menu'
+	n1 := s.seen_requests().len
+
+	second := c.fetch(url, FetchOptions{ use_cache: true })!
+	assert second.format == 'menu'
+	assert s.seen_requests().len == n1 // served from cache
+	count, bytes := cache.stats()!
+	assert count >= 1 && bytes > 0
+
+	res := c.find(url, 'treasure', FindOptions{ max_depth: 3, max_nodes: 20, resume: true })!
+	assert res.matches.len >= 1
+	frontier := cache.frontier_path(url)
+	assert os.exists(frontier)
+	n2 := s.seen_requests().len
+	res2 := c.find(url, 'treasure', FindOptions{ max_depth: 3, max_nodes: 20, resume: true })!
+	assert res2.matches.len >= res.matches.len
+	assert s.seen_requests().len == n2 // all nodes came from cache
+	cache.clear()!
+	cleared, _ := cache.stats()!
+	assert cleared == 0
+}
+
+fn test_client_socks5_proxy() {
+	mut gopher := testsupport.start_mock_server(false)!
+	defer {
+		gopher.stop_server()
+	}
+	mut proxy := testsupport.start_socks5_server()!
+	defer {
+		proxy.stop_server()
+	}
+	mut p := default_policy().with_allow_private()
+	p.socks5 = '127.0.0.1:${proxy.port_number()}'
+	c := Client{ policy: p }
+	res := c.fetch('gopher://127.0.0.1:${gopher.port_number()}/0readme.txt', FetchOptions{})!
+	assert res.format == 'text'
+	r := res.read or { panic('expected proxied text') }
+	assert r.body.contains('Hello from the gopher hole!')
 }

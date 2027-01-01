@@ -8,6 +8,7 @@ import strings
 pub struct Client {
 pub:
 	policy Policy
+	cache  ?Cache
 }
 
 pub struct ReadOptions {
@@ -25,6 +26,7 @@ pub:
 	strip_dot_terminator bool = true
 	gopher_plus          bool
 	fetch_view           bool
+	use_cache            bool
 	view                 string
 }
 
@@ -41,7 +43,7 @@ pub:
 }
 
 pub struct FetchResult {
-pub:
+pub mut:
 	url       string
 	item_type u8
 	kind      string
@@ -243,22 +245,49 @@ fn (c Client) fetch_text(target GopherURL, opts ReadOptions) !ReadResult {
 	}
 }
 
-// fetch resolves a gopher URL and dispatches according to its item type.
+// fetch resolves a gopher URL, optionally using the persistent disk cache.
 pub fn (c Client) fetch(raw_url string, opts FetchOptions) !FetchResult {
+	parsed := parse_gopher_url(raw_url)!
+	key := build_gopher_url(parsed.item_type, parsed.host, parsed.port, parsed.selector, opts.query)
+	if opts.use_cache {
+		if cache := c.cache {
+			if entry := cache.get(key) {
+				return result_from_entry(entry)
+			}
+		}
+	}
+	res := c.fetch_uncached(raw_url, opts)!
+	if opts.use_cache {
+		if cache := c.cache {
+			cache.put(entry_from_result(res)) or {}
+		}
+	}
+	return res
+}
+
+// fetch_uncached performs the network request and dispatches by item type.
+fn (c Client) fetch_uncached(raw_url string, opts FetchOptions) !FetchResult {
+	o := opts
 	mut target := parse_gopher_url(raw_url)!
-	if opts.query != '' {
-		target.query = opts.query
+	mut use_plus := o.gopher_plus
+	if !use_plus && target.selector.ends_with('$') {
+		// RFC 1436 / Gopher+: a trailing "$" in the selector requests Gopher+ data.
+		target.selector = target.selector[..target.selector.len - 1]
+		use_plus = true
+	}
+	if o.query != '' {
+		target.query = o.query
 	}
 	canonical := build_gopher_url(target.item_type, target.host, target.port, target.selector, target.query)
 	kind := type_kind(target.item_type)
-	if opts.gopher_plus {
-		menu, plus := c.fetch_menu(target, true, opts.view)!
-		if opts.fetch_view && plus.views.len > 0 {
-			choice := select_plus_view(plus.views, opts.view)
+	if use_plus {
+		menu, plus := c.fetch_menu(target, true, o.view)!
+		if o.fetch_view && plus.views.len > 0 {
+			choice := select_plus_view(plus.views, o.view)
 			inner := c.fetch(choice.url, FetchOptions{
-				encoding:             opts.encoding
-				max_bytes:            opts.max_bytes
-				strip_dot_terminator: opts.strip_dot_terminator
+				encoding:             o.encoding
+				max_bytes:            o.max_bytes
+				strip_dot_terminator: o.strip_dot_terminator
 			}) or {
 				return FetchResult{
 					url:       canonical
@@ -351,9 +380,9 @@ pub fn (c Client) fetch(raw_url string, opts FetchOptions) !FetchResult {
 		}
 		else {
 			read_opts := ReadOptions{
-				encoding:             opts.encoding
-				max_bytes:            opts.max_bytes
-				strip_dot_terminator: opts.strip_dot_terminator
+				encoding:             o.encoding
+				max_bytes:            o.max_bytes
+				strip_dot_terminator: o.strip_dot_terminator
 			}
 			res := c.fetch_text(target, read_opts)!
 			format := if res.encoding == 'base64' { 'binary' } else { 'text' }
@@ -414,6 +443,7 @@ pub:
 	same_host       bool
 	include_content bool
 	regex           bool
+	resume          bool
 }
 
 struct Matcher {
@@ -471,6 +501,17 @@ pub fn (c Client) find(start_url string, pattern string, opts FindOptions) !Find
 	mut visited := map[string]bool{}
 	mut queue := [FindNode{ url: start_url, depth: 0 }]
 	mut head := 0
+	if opts.resume {
+		if cache := c.cache {
+			if saved := cache.load_frontier(start_url) {
+				queue = saved.queue.clone()
+				matches = saved.matches.clone()
+				for u in saved.visited {
+					visited[canonical_key(u)] = true
+				}
+			}
+		}
+	}
 	mut truncated := false
 	mut skipped_hosts := 0
 	for head < queue.len && visited.len < max_nodes {
@@ -494,6 +535,7 @@ pub fn (c Client) find(start_url string, pattern string, opts FindOptions) !Find
 		fetch_opts := FetchOptions{
 			max_bytes: max_bytes
 			encoding:  'auto'
+			use_cache: c.cache != none
 		}
 		res := c.fetch(node.url, fetch_opts) or { continue }
 		mut matched := matcher.matches(node.url)
@@ -549,6 +591,18 @@ pub fn (c Client) find(start_url string, pattern string, opts FindOptions) !Find
 	if head < queue.len {
 		truncated = true
 	}
+	if cache := c.cache {
+		mut remaining := []FindNode{}
+		if head < queue.len {
+			remaining = queue[head..].clone()
+		}
+		cache.save_frontier(FindFrontier{
+			start_url: start_url
+			queue:     remaining
+			visited:   visited.keys()
+			matches:   matches
+		}) or {}
+	}
 	return FindResult{
 		start_url:     start_url
 		pattern:       pattern
@@ -559,7 +613,8 @@ pub fn (c Client) find(start_url string, pattern string, opts FindOptions) !Find
 	}
 }
 
-struct FindNode {
+pub struct FindNode {
+pub:
 	url   string
 	depth int
 }

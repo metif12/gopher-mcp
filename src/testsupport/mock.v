@@ -113,6 +113,15 @@ fn (mut s MockServer) record(req string) {
 	s.mu.unlock()
 }
 
+// free_port reserves and releases an ephemeral TCP port for test servers.
+pub fn free_port() !u16 {
+	mut l := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := l.addr()!
+	_, port := net.split_address(addr.str())!
+	l.close() or {}
+	return port
+}
+
 // mcp_bin_path locates the built server executable for e2e tests.
 pub fn mcp_bin_path() string {
 	env := os.getenv('GOPHER_MCP_BIN')
@@ -132,6 +141,103 @@ pub fn rpc_line(id int, method string, params string) string {
 		return '{"jsonrpc":"2.0","id":${id},"method":"${method}"}'
 	}
 	return '{"jsonrpc":"2.0","id":${id},"method":"${method}","params":${params}}'
+}
+
+pub struct Socks5Server {
+mut:
+	listener &net.TcpListener
+	port     u16
+	stop     bool
+}
+
+pub fn (s &Socks5Server) port_number() u16 {
+	return s.port
+}
+
+pub fn (mut s Socks5Server) stop_server() {
+	s.stop = true
+	s.listener.close() or {}
+}
+
+// start_socks5_server starts a minimal SOCKS5 proxy that only forwards to
+// 127.0.0.1, used to verify --socks5 without opening a public relay.
+pub fn start_socks5_server() !&Socks5Server {
+	mut l := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := l.addr()!
+	_, port := net.split_address(addr.str())!
+	mut s := &Socks5Server{
+		listener: l
+		port:     port
+	}
+	spawn socks5_accept_loop(mut s)
+	return s
+}
+
+fn socks5_accept_loop(mut s Socks5Server) {
+	for !s.stop {
+		mut conn := s.listener.accept() or { break }
+		spawn socks5_handle(mut conn)
+	}
+}
+
+fn socks5_handle(mut conn net.TcpConn) {
+	defer {
+		conn.close() or {}
+	}
+	mut greeting := []u8{len: 3}
+	if conn.read(mut greeting) or { return } < 3 {
+		return
+	}
+	conn.write_string('\x05\x00') or { return }
+	mut hdr := []u8{len: 4}
+	if conn.read(mut hdr) or { return } < 4 {
+		return
+	}
+	if hdr[3] != 3 {
+		return
+	}
+	mut lenbuf := []u8{len: 1}
+	conn.read(mut lenbuf) or { return }
+	mut hostbuf := []u8{len: int(lenbuf[0])}
+	conn.read(mut hostbuf) or { return }
+	mut portbuf := []u8{len: 2}
+	conn.read(mut portbuf) or { return }
+	target := hostbuf.bytestr()
+	if target != '127.0.0.1' && target.to_lower() != 'localhost' {
+		conn.write_string('\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00') or {}
+		return
+	}
+	port := (int(portbuf[0]) << 8) | int(portbuf[1])
+	mut upstream := net.dial_tcp('127.0.0.1:${port}') or {
+		conn.write_string('\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00') or {}
+		return
+	}
+	defer {
+		upstream.close() or {}
+	}
+	conn.write_string('\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00') or { return }
+	// Forward the single gopher request line, then stream the reply until EOF.
+	mut one := []u8{len: 1}
+	mut req := []u8{}
+	for {
+		n := conn.read(mut one) or { return }
+		if n <= 0 {
+			return
+		}
+		req << one[0]
+		if one[0] == `\n` {
+			break
+		}
+	}
+	upstream.write_string(req.bytestr()) or { return }
+	mut chunk := []u8{len: 4096}
+	for {
+		n := upstream.read(mut chunk) or { break }
+		if n <= 0 {
+			break
+		}
+		conn.write_string(chunk[..n].bytestr()) or { break }
+	}
 }
 
 fn mock_response(raw_req string, host string, port u16) string {
@@ -208,6 +314,11 @@ fn mock_response(raw_req string, host string, port u16) string {
 		b.write_string('0Result for ${query}\t/result\t${host}\t${port}\r\n')
 		b.write_string('1Directory result\t/sub\t${host}\t${port}\r\n')
 		b.write_string('.\r\n')
+		return b.str()
+	}
+	if req == 'query classic' {
+		b.write_string('Full name: Alice Classic\r\nEmail: classic@example.org\r\n\r\n')
+		b.write_string('Full name: Bob Classic\r\nEmail: bob@example.org\r\n\r\n')
 		return b.str()
 	}
 	if req.starts_with('query ') {

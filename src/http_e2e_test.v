@@ -1,19 +1,10 @@
 // End-to-end test of the Streamable HTTP MCP transport.
 module main
 
-import net
 import net.http
 import os
 import testsupport
 import time
-
-fn free_port() !u16 {
-	mut l := net.listen_tcp(.ip, '127.0.0.1:0')!
-	addr := l.addr()!
-	_, port := net.split_address(addr.str())!
-	l.close() or {}
-	return port
-}
 
 fn http_rpc(url string, payload string, session_id string) !(string, string) {
 	mut headers := http.new_header(
@@ -53,7 +44,7 @@ fn test_mcp_streamable_http_end_to_end() {
 	defer {
 		gopher.stop_server()
 	}
-	port := free_port() or { panic(err.msg()) }
+	port := testsupport.free_port() or { panic(err.msg()) }
 	bin := testsupport.mcp_bin_path()
 	mut proc := os.new_process(bin)
 	proc.set_args(['--allow-private', '--http', '127.0.0.1:${port}'])

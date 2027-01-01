@@ -49,4 +49,10 @@ fn test_cso_query_and_dispatch() {
 	assert by_url.format == 'cso'
 	cso_res := by_url.cso or { panic('expected CSO') }
 	assert cso_res.entries[0].fields['name'] == 'Alice bob'
+
+	classic := c.cso_query('127.0.0.1', s.port_number(), 'classic')!
+	assert classic.format == 'classic'
+	assert classic.entries.len == 2
+	assert classic.entries[0].fields['Full name'] == 'Alice Classic'
+	assert classic.entries[1].fields['Email'] == 'bob@example.org'
 }

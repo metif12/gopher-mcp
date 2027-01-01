@@ -137,6 +137,7 @@ fn test_mcp_stdio_end_to_end() {
 		'gopher_find',
 		'gopher_info',
 		'gopher_cso',
+		'gopher_cache',
 		'gopher_types',
 	] {
 		assert list_res.contains('"${tool}"'), 'missing tool ${tool}'
@@ -215,6 +216,46 @@ fn test_mcp_tls_over_stdio() {
 	call := '{"name":"gopher_fetch","arguments":{"url":"gophers://localhost:${server.port_number()}/0readme.txt"}}'
 	text := response_text(sess.request(testsupport.rpc_line(2, 'tools/call', call))!)!
 	assert text.contains('Hello from the gopher hole!')
+}
+
+fn test_mcp_cache_and_resume() {
+	mut server := testsupport.start_mock_server(false)!
+	defer {
+		server.stop_server()
+	}
+	cache_dir := os.join_path(os.temp_dir(), 'gopher-mcp-mcp-cache-${server.port_number()}')
+	os.rmdir_all(cache_dir) or {}
+	defer {
+		os.rmdir_all(cache_dir) or {}
+	}
+	mut sess := start_rpc_session([
+		'--allow-private'
+		'--cache-dir'
+		cache_dir
+	]) or { panic(err.msg()) }
+	defer {
+		sess.close()
+	}
+	_ := sess.request(testsupport.rpc_line(1, 'initialize', '{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"cache-test","version":"1.0"}}'))!
+	sess.proc.stdin_write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+	base := 'gopher://127.0.0.1:${server.port_number()}/1'
+	call := '{"name":"gopher_find","arguments":{"url":"${base}","pattern":"treasure","max_depth":3,"resume":true,"format":"json"}}'
+	first := response_text(sess.request(testsupport.rpc_line(2, 'tools/call', call))!)!
+	assert first.contains('/0/nested.txt')
+	n1 := server.seen_requests().len
+	second := response_text(sess.request(testsupport.rpc_line(3, 'tools/call', call))!)!
+	assert second.contains('/0/nested.txt')
+	assert server.seen_requests().len == n1 // served from persistent cache
+
+	stats := response_text(sess.request(testsupport.rpc_line(4, 'tools/call', '{"name":"gopher_cache","arguments":{"action":"stats"}}'))!)!
+	assert stats.contains('entries:')
+
+	classic := response_text(sess.request(testsupport.rpc_line(5, 'tools/call', '{"name":"gopher_cso","arguments":{"host":"127.0.0.1","port":${server.port_number()},"query":"classic","format":"json"}}'))!)!
+	assert classic.contains('"format":"classic"')
+	assert classic.contains('Alice Classic')
+
+	cleared := response_text(sess.request(testsupport.rpc_line(6, 'tools/call', '{"name":"gopher_cache","arguments":{"action":"clear"}}'))!)!
+	assert cleared.contains('cache cleared')
 }
 
 fn test_mcp_denies_private_by_default() {

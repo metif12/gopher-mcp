@@ -54,6 +54,7 @@ struct FindArgs {
 	same_host       ?bool
 	include_content ?bool
 	regex           ?bool
+	resume          ?bool
 	format          ?string
 }
 
@@ -88,7 +89,8 @@ pub mut:
 	blocks       []PlusBlock       @[omitempty]
 	views        []MenuItem        @[omitempty]
 	admin        map[string]string @[omitempty]
-	auth         []string          @[omitempty]
+	auth         []PlusAuth        @[omitempty]
+	info_items   []PlusInfoItem    @[omitempty]
 	info_menu    []MenuItem        @[omitempty]
 	cso          ?CSOResult        @[omitempty]
 }
@@ -100,6 +102,14 @@ struct FindJSON {
 	visited       int
 	truncated     bool
 	skipped_hosts int
+}
+
+pub fn client_from_env() Client {
+	p := policy_from_env()
+	if p.cache_dir != '' {
+		return Client{ policy: p, cache: Cache{ dir: p.cache_dir, ttl: p.cache_ttl_s } }
+	}
+	return Client{ policy: p }
 }
 
 fn tool_err(msg string) mcp.ToolResult {
@@ -166,6 +176,7 @@ fn render_fetch(res FetchResult, format string, max_items int) string {
 			out.views = p.views
 			out.admin = p.admin
 			out.auth = p.auth
+			out.info_items = p.info_items
 			if im := p.info_menu {
 				out.info_menu = im.items
 			}
@@ -219,11 +230,25 @@ fn render_fetch(res FetchResult, format string, max_items int) string {
 		}
 		if p.auth.len > 0 {
 			b.write_string('auth:\n')
-			for line in p.auth {
-				b.write_string('  ${line}\n')
+			for a in p.auth {
+				b.write_string('  ${a.scheme}: ${a.details}\n')
 			}
 		}
-		if im := p.info_menu {
+		if p.info_items.len > 0 {
+			b.write_string('+INFO: ${p.info_items.len} item(s)\n')
+			for ii in p.info_items {
+				b.write_string('  [${[ii.item.type_char].bytestr()}] ${ii.item.name} -> ${ii.item.url}\n')
+				for k, v in ii.attrs {
+					b.write_string('    attr ${k}: ${v}\n')
+				}
+				for sub in ii.blocks {
+					b.write_string('    ${sub.name}\n')
+					for line in sub.lines {
+						b.write_string('      ${line}\n')
+					}
+				}
+			}
+		} else if im := p.info_menu {
 			if im.items.len > 0 {
 				b.write_string('+INFO: ${im.items.len} item(s)\n')
 				b.write_string(render_menu(im, 0, false))
@@ -275,7 +300,7 @@ fn browse_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 	if port == 0 {
 		return tool_err('port must be between 1 and 65535')
 	}
-	c := Client{ policy: policy_from_env() }
+	c := client_from_env()
 	menu := c.browse(args.host, port, args.selector or { '' }) or { return tool_err(err.msg()) }
 	if args.format or { 'text' } == 'json' {
 		mut items := menu.items.clone()
@@ -316,7 +341,7 @@ fn read_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 	if scheme == 'gophers' {
 		url = 'gophers://' + url['gopher://'.len..]
 	}
-	c := Client{ policy: policy_from_env() }
+	c := client_from_env()
 	max_bytes := args.max_bytes or { 0 }
 	if max_bytes < 0 {
 		return tool_err('max_bytes must be >= 0')
@@ -345,7 +370,7 @@ fn search_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 	if item_type == 0 {
 		return tool_err('search requires item_type 7 (search) or 2 (CSO phone book)')
 	}
-	c := Client{ policy: policy_from_env() }
+	c := client_from_env()
 	if item_type == `2` {
 		cso := c.cso_query(args.host, port, args.query) or { return tool_err(err.msg()) }
 		if args.format or { 'text' } == 'json' {
@@ -391,13 +416,14 @@ fn find_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 	if args.pattern == '' {
 		return tool_err('pattern is required')
 	}
-	c := Client{ policy: policy_from_env() }
+	c := client_from_env()
 	res := c.find(args.url, args.pattern, FindOptions{
 		max_depth:       args.max_depth or { 0 }
 		max_nodes:       args.max_nodes or { 0 }
 		same_host:       args.same_host or { true }
 		include_content: args.include_content or { false }
 		regex:           args.regex or { false }
+		resume:          args.resume or { false }
 	}) or { return tool_err(err.msg()) }
 	if args.format or { 'text' } == 'json' {
 		return mcp.tool_text_result(json2.encode(FindJSON{
@@ -436,7 +462,7 @@ fn info_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 	if args.url == '' {
 		return tool_err('url is required')
 	}
-	c := Client{ policy: policy_from_env() }
+	c := client_from_env()
 	fetch_view := args.fetch_view or { false }
 	res := c.fetch(args.url, FetchOptions{
 		gopher_plus: true
@@ -455,7 +481,7 @@ fn cso_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 	if port == 0 {
 		return tool_err('port must be between 1 and 65535')
 	}
-	c := Client{ policy: policy_from_env() }
+	c := client_from_env()
 	cso := c.cso_query(args.host, port, args.query) or { return tool_err(err.msg()) }
 	if args.format or { 'text' } == 'json' {
 		return mcp.tool_text_result(json2.encode(cso))
@@ -487,9 +513,35 @@ fn types_tool(_ mcp.Context, _ string) !mcp.ToolResult {
 	] {
 		b.write_string('  ${[u8(ch)].bytestr()}  ${type_label(ch)} -> ${kind_action(type_kind(ch))}\n')
 	}
-	b.write_string('\nAlso supports Gopher+ ("\\t$" requests, +VIEW:/+INFO:/+ADMIN:/+AUTH: blocks and view fetching), CSO phone books (type 2), gophers:// (TLS), and encodings utf8/latin1/cp1252/cp437/base64.\n')
+	b.write_string('\nAlso supports Gopher+ ("\\t$" requests, +VIEW:/+INFO:/+ADMIN:/+AUTH: blocks and view fetching), CSO phone books (type 2), gophers:// (TLS, default port 443), SOCKS5 routing, magic-byte MIME detection, and encodings utf8/latin1/cp1252/cp437/cp1251/koi8-r/iso-8859-2/cp037/base64.\n')
 	b.write_string('Policy: ${policy_from_env().summary()}\n')
 	return mcp.tool_text_result(b.str())
+}
+
+struct CacheArgs {
+	action string
+}
+
+fn cache_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
+	args := json2.decode[CacheArgs](arguments) or { return tool_err('invalid arguments: ${err.msg()}') }
+	c := client_from_env()
+	cache := c.cache or {
+		return tool_err('cache is disabled; set --cache-dir or GOPHER_MCP_CACHE_DIR')
+	}
+	action := if args.action == '' { 'stats' } else { args.action }
+	match action {
+		'stats' {
+			count, bytes := cache.stats() or { return tool_err(err.msg()) }
+			return mcp.tool_text_result('cache dir: ${cache.dir}\nentries: ${count}\nbytes: ${bytes}\nttl_s: ${cache.ttl}\n')
+		}
+		'clear' {
+			cache.clear() or { return tool_err(err.msg()) }
+			return mcp.tool_text_result('cache cleared: ${cache.dir}')
+		}
+		else {
+			return tool_err('action must be stats or clear')
+		}
+	}
 }
 
 fn kind_action(kind string) string {
@@ -506,7 +558,7 @@ fn kind_action(kind string) string {
 }
 
 fn gopher_resource(_ mcp.Context, uri string) !mcp.ReadResourceResult {
-	c := Client{ policy: policy_from_env() }
+	c := client_from_env()
 	res := c.fetch(uri, FetchOptions{ max_bytes: 131072 }) or {
 		return mcp.ReadResourceResult{
 			contents: [mcp.ResourceContents{
@@ -571,7 +623,7 @@ pub fn register_tools(mut server mcp.Server) ! {
 	server.add_tool(mcp.Tool{
 		name:         'gopher_fetch'
 		description:  'Fetch any gopher:// or gophers:// URL: dispatches by item type (menu, text, binary base64, search, CSO).'
-		input_schema: '{"type":"object","properties":{"url":{"type":"string"},"format":{"type":"string","enum":["text","json"]},"max_bytes":{"type":"integer"},"max_items":{"type":"integer"},"encoding":{"type":"string","enum":["auto","utf8","latin1","cp1252","cp437","base64"]},"strip_dot_terminator":{"type":"boolean"},"gopher_plus":{"type":"boolean"},"fetch_view":{"type":"boolean"},"view":{"type":"string"}},"required":["url"]}'
+		input_schema: '{"type":"object","properties":{"url":{"type":"string"},"format":{"type":"string","enum":["text","json"]},"max_bytes":{"type":"integer"},"max_items":{"type":"integer"},"encoding":{"type":"string","enum":["auto","utf8","latin1","cp1252","cp437","cp1251","koi8-r","iso-8859-2","cp037","base64"]},"strip_dot_terminator":{"type":"boolean"},"gopher_plus":{"type":"boolean"},"fetch_view":{"type":"boolean"},"view":{"type":"string"}},"required":["url"]}'
 	}, fetch_tool)!
 	server.add_tool(mcp.Tool{
 		name:         'gopher_browse'
@@ -581,7 +633,7 @@ pub fn register_tools(mut server mcp.Server) ! {
 	server.add_tool(mcp.Tool{
 		name:         'gopher_read'
 		description:  'Read a gopher text or binary file at host:port/selector with byte limits and encoding control. Selector is sent verbatim (RFC 1436); prefer gopher_fetch with the full gopher:// URL from a menu to avoid type-prefix ambiguity.'
-		input_schema: '{"type":"object","properties":{"host":{"type":"string"},"port":{"type":"integer"},"selector":{"type":"string"},"scheme":{"type":"string","enum":["gopher","gophers"]},"encoding":{"type":"string","enum":["auto","utf8","latin1","cp1252","cp437","base64"]},"max_bytes":{"type":"integer"},"strip_dot_terminator":{"type":"boolean"},"format":{"type":"string","enum":["text","json"]}},"required":["host"]}'
+		input_schema: '{"type":"object","properties":{"host":{"type":"string"},"port":{"type":"integer"},"selector":{"type":"string"},"scheme":{"type":"string","enum":["gopher","gophers"]},"encoding":{"type":"string","enum":["auto","utf8","latin1","cp1252","cp437","cp1251","koi8-r","iso-8859-2","cp037","base64"]},"max_bytes":{"type":"integer"},"strip_dot_terminator":{"type":"boolean"},"format":{"type":"string","enum":["text","json"]}},"required":["host"]}'
 	}, read_tool)!
 	server.add_tool(mcp.Tool{
 		name:         'gopher_search'
@@ -591,7 +643,7 @@ pub fn register_tools(mut server mcp.Server) ! {
 	server.add_tool(mcp.Tool{
 		name:         'gopher_find'
 		description:  'Bounded breadth-first crawl of a gopher hole, matching titles/URLs (substring, * glob or regex) and optionally file contents.'
-		input_schema: '{"type":"object","properties":{"url":{"type":"string"},"pattern":{"type":"string"},"max_depth":{"type":"integer"},"max_nodes":{"type":"integer"},"same_host":{"type":"boolean"},"include_content":{"type":"boolean"},"regex":{"type":"boolean"},"format":{"type":"string","enum":["text","json"]}},"required":["url","pattern"]}'
+		input_schema: '{"type":"object","properties":{"url":{"type":"string"},"pattern":{"type":"string"},"max_depth":{"type":"integer"},"max_nodes":{"type":"integer"},"same_host":{"type":"boolean"},"include_content":{"type":"boolean"},"regex":{"type":"boolean"},"resume":{"type":"boolean"},"format":{"type":"string","enum":["text","json"]}},"required":["url","pattern"]}'
 	}, find_tool)!
 	server.add_tool(mcp.Tool{
 		name:         'gopher_info'
@@ -603,6 +655,11 @@ pub fn register_tools(mut server mcp.Server) ! {
 		description:  'Query an RFC 1436 type-2 CSO phone book (Bucktooth buphd or classic ph) and return structured entries.'
 		input_schema: '{"type":"object","properties":{"host":{"type":"string"},"port":{"type":"integer"},"query":{"type":"string"},"format":{"type":"string","enum":["text","json"]}},"required":["host","query"]}'
 	}, cso_tool)!
+	server.add_tool(mcp.Tool{
+		name:         'gopher_cache'
+		description:  'Inspect or clear the persistent crawl cache (--cache-dir).'
+		input_schema: '{"type":"object","properties":{"action":{"type":"string","enum":["stats","clear"]}},"required":[]}'
+	}, cache_tool)!
 	server.add_tool(mcp.Tool{
 		name:         'gopher_types'
 		description:  'Reference of all RFC 1436 item types, Gopher+/TLS support and current network policy limits.'

@@ -53,8 +53,9 @@ Local/test holes require an explicit opt-in (see Security):
 | `gopher_read` | Read a text or binary file | `host`, `port`, `selector`, `scheme`, `encoding`, `max_bytes`, `strip_dot_terminator`, `format` |
 | `gopher_search` | Type-7 search / type-2 CSO query | `host`, `port`, `selector`, `query`, `item_type` (7 or 2), `max_items`, `format` |
 | `gopher_cso` | Dedicated CSO phone-book query (structured entries) | `host`, `port` (default 70), `query`, `format` |
-| `gopher_find` | Bounded BFS crawl matching titles, URLs and optionally file bodies | `url`, `pattern` (substring, `* glob` or PCRE regex), `max_depth`, `max_nodes`, `same_host`, `include_content`, `regex`, `format` |
+| `gopher_find` | Bounded BFS crawl matching titles, URLs and optionally file bodies | `url`, `pattern` (substring, `* glob` or PCRE regex), `max_depth`, `max_nodes`, `same_host`, `include_content`, `regex`, `resume`, `format` |
 | `gopher_info` | Gopher+ item description and optional view content | `url`, `view`, `fetch_view`, `format` |
+| `gopher_cache` | Inspect or clear the persistent crawl cache | `action` (`stats`/`clear`) |
 | `gopher_types` | Reference of item types, protocol support and current limits | none |
 
 Also exposes a `gopher://{host}/{+selector}` resource template (`resources/read`)
@@ -76,27 +77,30 @@ type character in their selectors), so prefer `gopher_fetch` with the exact
   phone book, `4`/`5`/`6`/`9`/`g`/`I`/`M` binary (base64 + MIME metadata),
   `8`/`T` telnet/TN3270 (link only, never dialed), unknown types returned as base64.
 - **Gopher+:** `<selector>\t$\t<view>\r\n`, status line (`+`/`-`/`!`), structured
-  `+VIEW:`, `+INFO:`, `+ADMIN:`, `+AUTH:` blocks, automatic RFC 1436 fallback on
-  `!`, and `fetch_view` to retrieve a chosen view's content by index, selector or label.
-- **CSO phone book (type 2):** both Bucktooth `buphd` (`query <terms>`,
-  `fields`, `status`, `siteinfo`, `help`; `-200:` data lines + `200:Ok.` status)
-  and classic `ph` (`field=value`, blank-line-separated entries).
+  `+VIEW:`, `+INFO:` (with Gopher+ attributes and nested `+ADMIN:`/`+VIEWS:`
+  blocks), `+ADMIN:`, `+AUTH:` (scheme/details), automatic RFC 1436 fallback on
+  `!`, `fetch_view` to retrieve a chosen view's content by index, selector or
+  label, and automatic Gopher+ mode when a URL selector ends with `$`.
+- **CSO phone book (type 2):** both Bucktooth `buphd` (`query <terms>`, `fields`,
+  `status`, `siteinfo`, `help`; `-200:` data lines + `200:Ok.` status) and
+  classic `ph` (`field=value`, blank-line-separated entries).
 - **gophers://:** TLS with certificate validation against the OS trust store or
-  a custom CA bundle (`--tls-ca`); `--allow-insecure-tls` is available for local
-  testing only.
+  a custom CA bundle (`--tls-ca`); default port 443; `--allow-insecure-tls`
+  exists for local testing only.
 - **Text bodies:** read until EOF; a trailing `.\r\n` line (sent by many real
   servers such as Bucktooth) is stripped by default — pass
   `strip_dot_terminator: false` for strict RFC 1436 behavior. Encodings `utf8`,
-  `latin1`, `cp1252`, `cp437`, `base64` (UTF-8 falls back to cp1252 on invalid
-  sequences). Binary MIME is detected from magic bytes (PNG, GIF, JPEG, PDF,
-  ZIP, gzip, bzip2, XZ, ELF, PE, OGG, WAV, MP3, MP4, plain text) with the
+  `latin1`, `cp1252`, `cp437`, `cp1251`, `koi8-r`, `iso-8859-2`, `cp037`
+  (EBCDIC), `base64`. Binary MIME is detected from magic bytes (PNG, GIF, JPEG,
+  PDF, ZIP, gzip, bzip2, XZ, ELF, PE, OGG, WAV, MP3, MP4, plain text) with the
   item type as fallback.
 
 ## Security and limits
 
 By default the server **denies private/loopback/link-local targets** (SSRF
 protection). It resolves hostnames and validates every returned IP before
-dialing, then dials the validated IP to avoid DNS rebinding.
+dialing, then dials the validated IP to avoid DNS rebinding. Target validation
+still applies when routing through SOCKS5; the proxy itself is trusted.
 
 | Flag / env | Default | Meaning |
 | --- | --- | --- |
@@ -108,7 +112,11 @@ dialing, then dials the validated IP to avoid DNS rebinding.
 | `--max-depth`, `--max-nodes` | 3, 100 | crawl bounds |
 | `--tls-ca <path>` / `GOPHER_MCP_TLS_CA` | OS store | PEM CA bundle for `gophers://` |
 | `--allow-insecure-tls` / `GOPHER_MCP_TLS_INSECURE=1` | off | disable TLS verification (testing only) |
-| `--http <addr>` | stdio | Streamable HTTP transport |
+| `--socks5 host:port` / `GOPHER_MCP_SOCKS5` | none | route gopher TCP via SOCKS5 (e.g. Tor `127.0.0.1:9050`) |
+| `--cache-dir <path>` / `GOPHER_MCP_CACHE_DIR` | none | persistent crawl cache and resume state |
+| `--cache-ttl-s <n>` / `GOPHER_MCP_CACHE_TTL_S` | 300 | cache lifetime (`0` = no expiry) |
+| `--http <addr>` | stdio | Streamable HTTP MCP transport |
+| `--gateway <addr>` | off | HTTP-to-Gopher gateway at `GET /gopher?url=...&format=text\|json` |
 
 Selectors/queries containing CR, LF, TAB or NUL are rejected, and terminal
 (`8`/`T`) links are never dialed.
@@ -128,13 +136,14 @@ The same binary supports direct commands for debugging:
 
 ## Tests
 
-Unit tests, an in-process mock gopher server (`src/testsupport/mock.v`,
-with test certificates in `testcerts/`), and stdio + HTTP MCP JSON-RPC
-end-to-end tests:
+Unit tests, an in-process mock gopher / CSO / SOCKS5 / TLS server
+(`src/testsupport/mock.v`, certificates in `testcerts/`), and stdio + HTTP MCP
+end-to-end plus gateway tests:
 
 ```powershell
 & 'C:\Users\MR\Projects\v\vnew.exe' -o gopher-mcp.exe src
 & 'C:\Users\MR\Projects\v\vnew.exe' -silent test src
 ```
 
-CI runs build, `v fmt -verify`, and the full test suite on push/PR.
+CI is pinned to V commit `54f5fa697fa1dc71d601783d87b7f857d33d6c05` and runs
+build, `v fmt -verify`, and the full test suite on push/PR.

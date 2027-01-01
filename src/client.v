@@ -1,0 +1,526 @@
+// High-level gopher client: browse, read, search, Gopher+ and bounded crawl.
+module main
+
+import encoding.base64
+import encoding.utf8.validate
+import strings
+
+pub struct Client {
+pub:
+	policy Policy
+}
+
+pub struct ReadOptions {
+pub:
+	encoding             string // 'auto', 'utf8', 'latin1', 'base64'
+	max_bytes            int
+	strip_dot_terminator bool = true
+}
+
+pub struct FetchOptions {
+pub:
+	query                string
+	encoding             string
+	max_bytes            int
+	strip_dot_terminator bool = true
+	gopher_plus          bool
+	view                 string
+}
+
+pub struct ReadResult {
+pub:
+	url          string
+	item_type    u8
+	kind         string
+	content_type string
+	encoding     string
+	body         string
+	bytes        int
+	truncated    bool
+}
+
+pub struct FetchResult {
+pub:
+	url       string
+	item_type u8
+	kind      string
+	format    string // menu, text, binary, plus, terminal, error, search_required
+	menu      ?Menu
+	read      ?ReadResult
+	plus      ?PlusResponse
+	message   string
+}
+
+pub struct FindMatch {
+pub:
+	url       string
+	item_type u8
+	kind      string
+	name      string
+	depth     int
+	snippet   string
+}
+
+pub struct FindResult {
+pub:
+	start_url     string
+	pattern       string
+	matches       []FindMatch
+	visited       int
+	truncated     bool
+	skipped_hosts int
+}
+
+// request_line builds the RFC 1436 request line for a target.
+fn request_line(target GopherURL, plus bool, view string) string {
+	mut s := target.selector
+	if plus {
+		if view != '' {
+			return '${s}\t\$\t${view}\r\n'
+		}
+		return '${s}\t\$\r\n'
+	}
+	if target.item_type == `7` || target.item_type == `2` {
+		return '${s}\t${target.query}\r\n'
+	}
+	return '${s}\r\n'
+}
+
+fn (c Client) limits() (int, int, int) {
+	return c.policy.max_bytes, c.policy.max_menu_lines, c.policy.max_line_len
+}
+
+// read_terminated reads a dot-terminated menu or Gopher+ multi-block response.
+fn (c Client) read_terminated(mut conn Conn, max_lines int, max_line_len int, stop_at_dot bool) !string {
+	mut b := strings.Builder{}
+	mut lines := 0
+	mut in_block := false
+	for {
+		line := conn.read_line(max_line_len) or {
+			conn.close()
+			return err
+		}
+		if line.eof {
+			break
+		}
+		lines++
+		b.write_string(line.text)
+		b.write_string('\r\n')
+		if stop_at_dot {
+			if line.text == '.' {
+				break
+			}
+		} else {
+			if line.text == '.' {
+				if in_block {
+					in_block = false
+				} else {
+					break
+				}
+			} else if line.text.len > 2 && line.text.starts_with('+') && line.text.ends_with(':') {
+				in_block = true
+			}
+		}
+		if lines >= max_lines {
+			conn.close()
+			return error('menu/Gopher+ response exceeded ${max_lines} lines')
+		}
+	}
+	return b.str()
+}
+
+// fetch_menu opens a connection and parses a menu or Gopher+ response.
+fn (c Client) fetch_menu(target GopherURL, plus bool, view string) !(Menu, PlusResponse) {
+	mut conn := c.policy.dial_conn(target.host, target.port, target.scheme == 'gophers') or {
+		return err
+	}
+	defer {
+		conn.close()
+	}
+	conn.write_string(request_line(target, plus, view))!
+	_, max_lines, max_line_len := c.limits()
+	raw := c.read_terminated(mut conn, max_lines, max_line_len, !plus)!
+	if plus {
+		plus_res := parse_plus(raw, max_lines)!
+		if plus_res.status == `!` {
+			// Server does not support Gopher+: drop the status line and parse
+			// the RFC 1436 response that follows it.
+			lines := raw.split_into_lines()
+			body := if lines.len > 1 { lines[1..].join('\r\n') + '\r\n' } else { '' }
+			menu := parse_menu(body, target.host, target.port, max_lines)!
+			return menu, plus_res
+		}
+		return Menu{}, plus_res
+	}
+	menu := parse_menu(raw, target.host, target.port, max_lines)!
+	return menu, PlusResponse{}
+}
+
+// fetch_text opens a connection and reads an EOF-terminated text/binary body.
+fn (c Client) fetch_text(target GopherURL, opts ReadOptions) !ReadResult {
+	mut conn := c.policy.dial_conn(target.host, target.port, target.scheme == 'gophers') or {
+		return err
+	}
+	defer {
+		conn.close()
+	}
+	conn.write_string(request_line(target, false, ''))!
+	mut max_bytes := opts.max_bytes
+	if max_bytes <= 0 || max_bytes > c.policy.max_bytes {
+		max_bytes = c.policy.max_bytes
+	}
+	data, n, truncated := conn.read_capped(max_bytes, opts.strip_dot_terminator)!
+	kind := type_kind(target.item_type)
+	mut encoding := opts.encoding
+	if encoding == '' || encoding == 'auto' {
+		encoding = if kind == 'binary' || kind == 'unknown' || kind == 'terminal' {
+			'base64'
+		} else {
+			'utf8'
+		}
+	}
+	mut body := ''
+	mut mime := mime_for_type(target.item_type)
+	match encoding {
+		'base64' {
+			body = base64.encode(data.bytes())
+		}
+		'latin1' {
+			body = latin1_to_utf8(data)
+			mime += '; charset=iso-8859-1'
+		}
+		'utf8' {
+			body = data
+			if !validate.utf8_string(data) {
+				encoding = 'latin1'
+				body = latin1_to_utf8(data)
+			}
+			mime += '; charset=utf-8'
+		}
+		else {
+			return error('unknown encoding "${encoding}"; expected auto, utf8, latin1 or base64')
+		}
+	}
+	return ReadResult{
+		url:          build_gopher_url(target.item_type, target.host, target.port, target.selector, target.query)
+		item_type:    target.item_type
+		kind:         kind
+		content_type: mime
+		encoding:     encoding
+		body:         body
+		bytes:        n
+		truncated:    truncated
+	}
+}
+
+// fetch resolves a gopher URL and dispatches according to its item type.
+pub fn (c Client) fetch(raw_url string, opts FetchOptions) !FetchResult {
+	mut target := parse_gopher_url(raw_url)!
+	if opts.query != '' {
+		target.query = opts.query
+	}
+	canonical := build_gopher_url(target.item_type, target.host, target.port, target.selector, target.query)
+	kind := type_kind(target.item_type)
+	if opts.gopher_plus {
+		menu, plus := c.fetch_menu(target, true, opts.view)!
+		return FetchResult{
+			url:       canonical
+			item_type: target.item_type
+			kind:      kind
+			format:    'plus'
+			menu:      menu
+			plus:      plus
+			message:   plus.message
+		}
+	}
+	match kind {
+		'directory', 'redundant' {
+			menu, _ := c.fetch_menu(target, false, '')!
+			return FetchResult{
+				url:       canonical
+				item_type: target.item_type
+				kind:      kind
+				format:    'menu'
+				menu:      menu
+			}
+		}
+		'search', 'phonebook' {
+			if target.query == '' {
+				return FetchResult{
+					url:       canonical
+					item_type: target.item_type
+					kind:      kind
+					format:    'search_required'
+					message:   'type ${target.item_type} server requires a search query (use gopher_search or append ?query to the URL)'
+				}
+			}
+			menu, _ := c.fetch_menu(target, false, '')!
+			return FetchResult{
+				url:       canonical
+				item_type: target.item_type
+				kind:      kind
+				format:    'menu'
+				menu:      menu
+			}
+		}
+		'terminal' {
+			return FetchResult{
+				url:       canonical
+				item_type: target.item_type
+				kind:      kind
+				format:    'terminal'
+				message:   '${type_label(target.item_type)} service at ${target.host}:${target.port}; not a gopher data item, so no connection was made'
+			}
+		}
+		'error' {
+			return FetchResult{
+				url:       canonical
+				item_type: target.item_type
+				kind:      kind
+				format:    'error'
+				message:   'gopher error item (type 3) at ${canonical}'
+			}
+		}
+		else {
+			read_opts := ReadOptions{
+				encoding:             opts.encoding
+				max_bytes:            opts.max_bytes
+				strip_dot_terminator: opts.strip_dot_terminator
+			}
+			res := c.fetch_text(target, read_opts)!
+			format := if res.encoding == 'base64' { 'binary' } else { 'text' }
+			return FetchResult{
+				url:       canonical
+				item_type: target.item_type
+				kind:      kind
+				format:    format
+				read:      res
+			}
+		}
+	}
+}
+
+// browse reads a directory menu at host:port/selector.
+pub fn (c Client) browse(host string, port u16, selector string) !Menu {
+	target := GopherURL{
+		scheme:    'gopher'
+		host:      host
+		port:      port
+		item_type: u8(`1`)
+		selector:  selector
+	}
+	menu, _ := c.fetch_menu(target, false, '')!
+	return menu
+}
+
+// search queries an RFC 1436 type-7 (or type-2 CSO) server.
+pub fn (c Client) search(host string, port u16, selector string, query string, item_type u8) !Menu {
+	if query == '' {
+		return error('search query is required')
+	}
+	t := if item_type == `2` { item_type } else { u8(`7`) }
+	target := GopherURL{
+		scheme:    'gopher'
+		host:      host
+		port:      port
+		item_type: t
+		selector:  selector
+		query:     query
+	}
+	menu, _ := c.fetch_menu(target, false, '')!
+	return menu
+}
+
+// gopher_plus requests Gopher+ metadata/views for a URL.
+pub fn (c Client) gopher_plus(raw_url string, view string) !PlusResponse {
+	target := parse_gopher_url(raw_url)!
+	_, plus := c.fetch_menu(target, true, view)!
+	return plus
+}
+
+pub struct FindOptions {
+pub:
+	max_depth       int
+	max_nodes       int
+	max_bytes       int
+	same_host       bool
+	include_content bool
+}
+
+// find performs a bounded breadth-first crawl from start_url, collecting menu
+// entries whose title or URL matches pattern (substring or * glob, case
+// insensitive). Visited URLs are deduplicated and terminal/search links are
+// never dialed.
+pub fn (c Client) find(start_url string, pattern string, opts FindOptions) !FindResult {
+	start := parse_gopher_url(start_url)!
+	mut max_depth := opts.max_depth
+	if max_depth <= 0 {
+		max_depth = c.policy.max_depth
+	}
+	mut max_nodes := opts.max_nodes
+	if max_nodes <= 0 || max_nodes > c.policy.max_nodes {
+		max_nodes = c.policy.max_nodes
+	}
+	mut max_bytes := opts.max_bytes
+	if max_bytes <= 0 {
+		max_bytes = 16384
+	}
+	if max_bytes > c.policy.max_bytes {
+		max_bytes = c.policy.max_bytes
+	}
+	mut matches := []FindMatch{}
+	mut visited := map[string]bool{}
+	mut queue := [FindNode{ url: start_url, depth: 0 }]
+	mut head := 0
+	mut truncated := false
+	mut skipped_hosts := 0
+	for head < queue.len && visited.len < max_nodes {
+		node := queue[head]
+		head++
+		key := canonical_key(node.url)
+		if visited[key] {
+			continue
+		}
+		visited[key] = true
+		target := parse_gopher_url(node.url) or { continue }
+		if opts.same_host
+			&& (target.host.to_lower() != start.host.to_lower() || target.port != start.port) {
+			skipped_hosts++
+			continue
+		}
+		kind := type_kind(target.item_type)
+		if kind == 'terminal' || kind == 'error' || kind == 'search' || kind == 'phonebook' || kind == 'info' {
+			continue
+		}
+		fetch_opts := FetchOptions{
+			max_bytes: max_bytes
+			encoding:  'auto'
+		}
+		res := c.fetch(node.url, fetch_opts) or { continue }
+		mut matched := pattern_match(pattern, node.url)
+		mut snippet := ''
+		if opts.include_content {
+			if r := res.read {
+				body := r.body
+				if body.len > 240 {
+					snippet = body[..240]
+				} else {
+					snippet = body
+				}
+				if pattern_match(pattern, body) {
+					matched = true
+				}
+			}
+		}
+		if m := res.menu {
+			for item in m.items {
+				if opts.same_host
+					&& (item.host.to_lower() != start.host.to_lower() || item.port != start.port) {
+					skipped_hosts++
+					continue
+				}
+				if pattern_match(pattern, item.name) || pattern_match(pattern, item.url) {
+					matches << FindMatch{
+						url:       item.url
+						item_type: item.type_char
+						kind:      item.kind
+						name:      item.name
+						depth:     node.depth + 1
+						snippet:   ''
+					}
+				}
+				if node.depth < max_depth && can_expand(item, target, opts.same_host) {
+					qkey := canonical_key(item.url)
+					if !visited[qkey] {
+						queue << FindNode{ url: item.url, depth: node.depth + 1 }
+					}
+				}
+			}
+		} else if matched {
+			matches << FindMatch{
+				url:       res.url
+				item_type: res.item_type
+				kind:      res.kind
+				name:      res.url
+				depth:     node.depth
+				snippet:   snippet
+			}
+		}
+	}
+	if head < queue.len {
+		truncated = true
+	}
+	return FindResult{
+		start_url:     start_url
+		pattern:       pattern
+		matches:       matches
+		visited:       visited.len
+		truncated:     truncated
+		skipped_hosts: skipped_hosts
+	}
+}
+
+struct FindNode {
+	url   string
+	depth int
+}
+
+fn canonical_key(raw string) string {
+	u := parse_gopher_url(raw) or { return raw.trim_space() }
+	return build_gopher_url(u.item_type, u.host.to_lower(), u.port, u.selector, u.query)
+}
+
+fn can_expand(item MenuItem, parent GopherURL, same_host bool) bool {
+	if item.kind != 'directory' && item.kind != 'redundant' {
+		return false
+	}
+	if same_host
+		&& (item.host.to_lower() != parent.host.to_lower() || item.port != parent.port) {
+		return false
+	}
+	return true
+}
+
+// pattern_match matches a case-insensitive substring or * wildcard glob.
+pub fn pattern_match(pattern string, text string) bool {
+	if pattern == '' {
+		return true
+	}
+	p := pattern.to_lower()
+	t := text.to_lower()
+	if !p.contains('*') {
+		return t.contains(p)
+	}
+	parts := p.split('*')
+	if parts.len == 0 {
+		return true
+	}
+	mut pos := 0
+	for i, part in parts {
+		if part == '' {
+			continue
+		}
+		idx := t.index_after(part, pos) or { return false }
+		if i == 0 && idx != 0 {
+			return false
+		}
+		pos = idx + part.len
+	}
+	if !p.ends_with('*') && !t.ends_with(parts[parts.len - 1]) {
+		return false
+	}
+	return true
+}
+
+fn latin1_to_utf8(data string) string {
+	mut out := strings.Builder{}
+	for b in data.bytes() {
+		if b < 0x80 {
+			out.write_u8(b)
+		} else {
+			out.write_u8(0xC0 | (b >> 6))
+			out.write_u8(0x80 | (b & 0x3F))
+		}
+	}
+	return out.str()
+}

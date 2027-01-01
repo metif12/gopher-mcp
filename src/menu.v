@@ -88,6 +88,45 @@ pub fn unstuff_dot(line string) string {
 	return line
 }
 
+// parse_menu_line parses one RFC 1436 directory entry, inheriting the serving
+// host and port when the entry omits them.
+pub fn parse_menu_line(line string, base_host string, base_port u16) ?MenuItem {
+	clean := unstuff_dot(line)
+	if clean.trim_space() == '' {
+		return none
+	}
+	fields := clean.split('\t')
+	if fields.len < 2 || fields[0].len == 0 {
+		return none
+	}
+	ch := fields[0].bytes()[0]
+	name := unstuff_dot(fields[0][1..])
+	selector := fields[1]
+	mut host := base_host
+	mut port := base_port
+	if fields.len >= 3 && fields[2] != '' {
+		host = fields[2]
+	}
+	if fields.len >= 4 && fields[3] != '' {
+		port = u16(strconv.parse_uint(fields[3], 10, 16) or { base_port })
+	}
+	mut extra := ''
+	if fields.len > 4 {
+		extra = fields[4..].join('\t')
+	}
+	return MenuItem{
+		type_char: ch
+		kind:      type_kind(ch)
+		label:     type_label(ch)
+		name:      name
+		selector:  selector
+		host:      host
+		port:      port
+		url:       build_gopher_url(ch, host, port, selector, '')
+		extra:     extra
+	}
+}
+
 // parse_menu parses a dot-terminated RFC 1436 directory listing. Lines that
 // omit host or port inherit the host and port of the server that sent them.
 pub fn parse_menu(data string, base_host string, base_port u16, max_lines int) !Menu {
@@ -103,39 +142,8 @@ pub fn parse_menu(data string, base_host string, base_port u16, max_lines int) !
 		if count > max_lines {
 			return Menu{ items: items, truncated: true }
 		}
-		clean := unstuff_dot(line)
-		if clean.trim_space() == '' {
-			continue
-		}
-		fields := clean.split('\t')
-		if fields.len < 2 || fields[0].len == 0 {
-			continue
-		}
-		ch := fields[0].bytes()[0]
-		name := unstuff_dot(fields[0][1..])
-		selector := fields[1]
-		mut host := base_host
-		mut port := base_port
-		if fields.len >= 3 && fields[2] != '' {
-			host = fields[2]
-		}
-		if fields.len >= 4 && fields[3] != '' {
-			port = u16(strconv.parse_uint(fields[3], 10, 16) or { base_port })
-		}
-		mut extra := ''
-		if fields.len > 4 {
-			extra = fields[4..].join('\t')
-		}
-		items << MenuItem{
-			type_char: ch
-			kind:      type_kind(ch)
-			label:     type_label(ch)
-			name:      name
-			selector:  selector
-			host:      host
-			port:      port
-			url:       build_gopher_url(ch, host, port, selector, '')
-			extra:     extra
+		if item := parse_menu_line(line, base_host, base_port) {
+			items << item
 		}
 	}
 	return Menu{
@@ -153,15 +161,20 @@ pub mut:
 
 pub struct PlusResponse {
 pub:
-	status    u8
-	message   string
-	blocks    []PlusBlock
-	truncated bool
+	status      u8
+	message     string
+	blocks      []PlusBlock
+	views       []MenuItem
+	admin       map[string]string
+	admin_extra []string
+	auth        []string
+	info_menu   ?Menu
+	truncated   bool
 }
 
 // parse_plus parses a Gopher+ response: a status line ("+\tOK", "-\t...",
 // "!\t...") followed by named "+BLOCK:" sections ending with ".\r\n".
-pub fn parse_plus(data string, max_lines int) !PlusResponse {
+pub fn parse_plus(data string, max_lines int, base_host string, base_port u16) !PlusResponse {
 	lines := data.split_into_lines()
 	if lines.len == 0 {
 		return error('empty Gopher+ response')
@@ -210,11 +223,53 @@ pub fn parse_plus(data string, max_lines int) !PlusResponse {
 		blocks << cur
 		truncated = true
 	}
+	mut views := []MenuItem{}
+	mut admin := map[string]string{}
+	mut admin_extra := []string{}
+	mut auth := []string{}
+	mut info_menu := ?Menu(none)
+	for blk in blocks {
+		match blk.name {
+			'+VIEW:' {
+				for line in blk.lines {
+					if item := parse_menu_line(line, base_host, base_port) {
+						views << item
+					}
+				}
+			}
+			'+INFO:' {
+				body := blk.lines.join('\r\n') + '\r\n.\r\n'
+				info_menu = parse_menu(body, base_host, base_port, max_lines) or { Menu{} }
+			}
+			'+ADMIN:' {
+				for line in blk.lines {
+					colon := line.index(':') or {
+						admin_extra << line
+						continue
+					}
+					if line.starts_with('+') {
+						admin_extra << line
+						continue
+					}
+					admin[line[..colon].trim_space()] = line[colon + 1..].trim_space()
+				}
+			}
+			'+AUTH:' {
+				auth = blk.lines.clone()
+			}
+			else {}
+		}
+	}
 	return PlusResponse{
-		status:    status
-		message:   message
-		blocks:    blocks
-		truncated: truncated
+		status:      status
+		message:     message
+		blocks:      blocks
+		views:       views
+		admin:       admin
+		admin_extra: admin_extra
+		auth:        auth
+		info_menu:   info_menu
+		truncated:   truncated
 	}
 }
 

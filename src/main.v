@@ -2,6 +2,7 @@
 module main
 
 import mcp
+import net
 import os
 import strconv
 import time
@@ -12,11 +13,13 @@ fn print_usage() {
 	println('gopher-mcp ${version} - RFC 1436 / Gopher+ MCP server for agents
 
 Usage:
-  gopher-mcp [flags] [serve|browse <url>|read <url> [encoding]|search <url> <query>|find <url> <pattern>|info <url> [view]]
+  gopher-mcp [flags] [serve|browse <url>|read <url> [encoding]|search <url> <query>|find <url> <pattern>|info <url> [view]|cso <host[:port]> <query>]
 
 Flags:
   --allow-private                allow loopback/private targets (default: deny)
   --allow-host host[:port]       allow a specific host (repeatable)
+  --allow-insecure-tls           skip TLS certificate verification (testing only)
+  --tls-ca <path>                PEM bundle for gophers:// certificate verification
   --http <addr>                  serve Streamable HTTP instead of stdio
   --connect-timeout-ms <ms>      connect timeout (default 5000)
   --read-timeout-ms <ms>         read timeout (default 10000)
@@ -41,6 +44,12 @@ fn apply_env(p Policy) {
 	os.setenv('GOPHER_MCP_MAX_ITEMS', p.max_menu_lines.str(), true)
 	os.setenv('GOPHER_MCP_MAX_DEPTH', p.max_depth.str(), true)
 	os.setenv('GOPHER_MCP_MAX_NODES', p.max_nodes.str(), true)
+	if p.tls_insecure {
+		os.setenv('GOPHER_MCP_TLS_INSECURE', '1', true)
+	}
+	if p.tls_ca != '' {
+		os.setenv('GOPHER_MCP_TLS_CA', p.tls_ca, true)
+	}
 }
 
 fn main() {
@@ -56,6 +65,11 @@ fn main() {
 			p = p.with_allow_private()
 		} else if a == '--allow-host' && has_val {
 			p.allow_hosts << val.to_lower()
+			i++
+		} else if a == '--allow-insecure-tls' {
+			p.tls_insecure = true
+		} else if a == '--tls-ca' && has_val {
+			p.tls_ca = val
 			i++
 		} else if a == '--http' && has_val {
 			http_addr = val
@@ -118,7 +132,7 @@ fn main() {
 				}
 			}
 		}
-		'browse', 'read', 'search', 'find', 'info' {
+		'browse', 'read', 'search', 'find', 'info', 'cso' {
 			run_cli(cmd, positional[1..], c)
 		}
 		else {
@@ -162,18 +176,21 @@ fn run_cli(cmd string, rest []string, c Client) {
 			println(render_find(res))
 		}
 		'info' {
-			view := if rest.len > 1 { rest[1] } else { '' }
-			plus := c.gopher_plus(url, view) or { die(err.msg()) }
-			target := parse_gopher_url(url) or { die(err.msg()) }
-			res := FetchResult{
-				url:       url
-				item_type: target.item_type
-				kind:      type_kind(target.item_type)
-				format:    'plus'
-				plus:      plus
-				message:   plus.message
-			}
+			res := c.fetch(url, FetchOptions{
+				gopher_plus: true
+				view:        if rest.len > 1 { rest[1] } else { '' }
+			}) or { die(err.msg()) }
 			println(render_fetch(res, 'text', 0))
+		}
+		'cso' {
+			if rest.len < 2 {
+				eprintln('cso requires <host[:port]> <query>')
+				exit(2)
+			}
+			host, port := net.split_address(rest[0]) or { die(err.msg()) }
+			p := if port == 0 { u16(70) } else { port }
+			cso := c.cso_query(host, p, rest[1]) or { die(err.msg()) }
+			println(cso.render())
 		}
 		else {}
 	}

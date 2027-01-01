@@ -20,21 +20,15 @@ pub mut:
 	max_line_len    int
 	max_depth       int
 	max_nodes       int
+	tls_insecure    bool
+	tls_ca          string
 }
 
 // with_allow_private returns a copy of the policy that permits private targets.
 pub fn (p Policy) with_allow_private() Policy {
-	return Policy{
-		allow_private:   true
-		allow_hosts:     p.allow_hosts
-		connect_timeout: p.connect_timeout
-		read_timeout:    p.read_timeout
-		max_bytes:       p.max_bytes
-		max_menu_lines:  p.max_menu_lines
-		max_line_len:    p.max_line_len
-		max_depth:       p.max_depth
-		max_nodes:       p.max_nodes
-	}
+	mut out := p
+	out.allow_private = true
+	return out
 }
 
 // default_policy returns conservative limits used when no flags are set.
@@ -86,6 +80,8 @@ pub fn policy_from_env() Policy {
 		max_line_len:    p.max_line_len
 		max_depth:       if max_depth > 0 { max_depth } else { p.max_depth }
 		max_nodes:       if max_nodes > 0 { max_nodes } else { p.max_nodes }
+		tls_insecure:    os.getenv('GOPHER_MCP_TLS_INSECURE') == '1'
+		tls_ca:          os.getenv('GOPHER_MCP_TLS_CA')
 	}
 }
 
@@ -255,7 +251,8 @@ pub fn (p Policy) dial_conn(host string, port u16, use_tls bool) !Conn {
 			}
 		}
 		mut tls_conn := ssl.new_ssl_conn(ssl.SSLConnectConfig{
-			validate:      true
+			validate:      !p.tls_insecure
+			verify:        p.tls_ca
 			read_timeout:  p.read_timeout
 			write_timeout: p.read_timeout
 		}) or {
@@ -418,5 +415,9 @@ pub fn (p Policy) summary() string {
 	b.write_string(' read_timeout_ms=${p.read_timeout.milliseconds()}')
 	b.write_string(' max_bytes=${p.max_bytes} max_items=${p.max_menu_lines}')
 	b.write_string(' max_depth=${p.max_depth} max_nodes=${p.max_nodes}')
+	b.write_string(' tls_insecure=${p.tls_insecure}')
+	if p.tls_ca != '' {
+		b.write_string(' tls_ca=${p.tls_ca}')
+	}
 	return b.str()
 }

@@ -2,7 +2,7 @@
 module main
 
 import encoding.base64
-import encoding.utf8.validate
+import regex.pcre
 import strings
 
 pub struct Client {
@@ -24,6 +24,7 @@ pub:
 	max_bytes            int
 	strip_dot_terminator bool = true
 	gopher_plus          bool
+	fetch_view           bool
 	view                 string
 }
 
@@ -48,6 +49,7 @@ pub:
 	menu      ?Menu
 	read      ?ReadResult
 	plus      ?PlusResponse
+	cso       ?CSOResult
 	message   string
 }
 
@@ -69,6 +71,40 @@ pub:
 	visited       int
 	truncated     bool
 	skipped_hosts int
+}
+
+// select_plus_view picks a view from +VIEW: by 0-based index, selector, label
+// or type character, defaulting to the first advertised view.
+fn select_plus_view(views []MenuItem, choice string) MenuItem {
+	c := choice.trim_space().to_lower()
+	if c != '' {
+		if is_all_digits(c) {
+			idx := c.int()
+			if idx >= 0 && idx < views.len {
+				return views[idx]
+			}
+		}
+		for v in views {
+			if v.selector.to_lower() == c || v.name.to_lower() == c
+				|| v.label.to_lower() == c || v.url.to_lower() == c
+				|| [v.type_char].bytestr().to_lower() == c {
+				return v
+			}
+		}
+	}
+	return views[0]
+}
+
+fn is_all_digits(s string) bool {
+	if s.len == 0 {
+		return false
+	}
+	for c in s.bytes() {
+		if c < `0` || c > `9` {
+			return false
+		}
+	}
+	return true
 }
 
 // request_line builds the RFC 1436 request line for a target.
@@ -141,7 +177,7 @@ fn (c Client) fetch_menu(target GopherURL, plus bool, view string) !(Menu, PlusR
 	_, max_lines, max_line_len := c.limits()
 	raw := c.read_terminated(mut conn, max_lines, max_line_len, !plus)!
 	if plus {
-		plus_res := parse_plus(raw, max_lines)!
+		plus_res := parse_plus(raw, max_lines, target.host, target.port)!
 		if plus_res.status == `!` {
 			// Server does not support Gopher+: drop the status line and parse
 			// the RFC 1436 response that follows it.
@@ -181,24 +217,18 @@ fn (c Client) fetch_text(target GopherURL, opts ReadOptions) !ReadResult {
 	}
 	mut body := ''
 	mut mime := mime_for_type(target.item_type)
-	match encoding {
-		'base64' {
-			body = base64.encode(data.bytes())
+	if encoding == 'base64' {
+		magic := detect_mime(data)
+		if magic != '' {
+			mime = magic
 		}
-		'latin1' {
-			body = latin1_to_utf8(data)
-			mime += '; charset=iso-8859-1'
-		}
-		'utf8' {
-			body = data
-			if !validate.utf8_string(data) {
-				encoding = 'latin1'
-				body = latin1_to_utf8(data)
-			}
-			mime += '; charset=utf-8'
-		}
-		else {
-			return error('unknown encoding "${encoding}"; expected auto, utf8, latin1 or base64')
+		body = base64.encode(data.bytes())
+	} else {
+		decoded, charset := decode_charset(data, encoding)!
+		body = decoded
+		encoding = charset
+		if mime.starts_with('text/') {
+			mime += '; charset=${charset}'
 		}
 	}
 	return ReadResult{
@@ -223,6 +253,34 @@ pub fn (c Client) fetch(raw_url string, opts FetchOptions) !FetchResult {
 	kind := type_kind(target.item_type)
 	if opts.gopher_plus {
 		menu, plus := c.fetch_menu(target, true, opts.view)!
+		if opts.fetch_view && plus.views.len > 0 {
+			choice := select_plus_view(plus.views, opts.view)
+			inner := c.fetch(choice.url, FetchOptions{
+				encoding:             opts.encoding
+				max_bytes:            opts.max_bytes
+				strip_dot_terminator: opts.strip_dot_terminator
+			}) or {
+				return FetchResult{
+					url:       canonical
+					item_type: target.item_type
+					kind:      kind
+					format:    'plus'
+					plus:      plus
+					message:   'view fetch failed: ${err.msg()}'
+				}
+			}
+			return FetchResult{
+				url:       choice.url
+				item_type: choice.type_char
+				kind:      choice.kind
+				format:    'plus_view'
+				menu:      inner.menu
+				read:      inner.read
+				cso:       inner.cso
+				plus:      plus
+				message:   'Gopher+ view: ${choice.name} (${choice.type_char})'
+			}
+		}
 		return FetchResult{
 			url:       canonical
 			item_type: target.item_type
@@ -252,6 +310,16 @@ pub fn (c Client) fetch(raw_url string, opts FetchOptions) !FetchResult {
 					kind:      kind
 					format:    'search_required'
 					message:   'type ${target.item_type} server requires a search query (use gopher_search or append ?query to the URL)'
+				}
+			}
+			if kind == 'phonebook' {
+				cso := c.cso_query(target.host, target.port, target.query)!
+				return FetchResult{
+					url:       canonical
+					item_type: target.item_type
+					kind:      kind
+					format:    'cso'
+					cso:       cso
 				}
 			}
 			menu, _ := c.fetch_menu(target, false, '')!
@@ -345,13 +413,44 @@ pub:
 	max_bytes       int
 	same_host       bool
 	include_content bool
+	regex           bool
+}
+
+struct Matcher {
+	pattern string
+	re      ?&pcre.Regex
+}
+
+fn (m Matcher) matches(text string) bool {
+	if re := m.re {
+		return re.find(text) != none
+	}
+	return pattern_match(m.pattern, text)
+}
+
+fn build_matcher(pattern string, use_regex bool) !Matcher {
+	if !use_regex {
+		return Matcher{ pattern: pattern }
+	}
+	if pattern == '' {
+		return error('regex pattern is required')
+	}
+	if pattern.len > 512 {
+		return error('regex pattern exceeds 512 bytes')
+	}
+	re := pcre.compile(pattern)!
+	return Matcher{
+		pattern: pattern
+		re:      &re
+	}
 }
 
 // find performs a bounded breadth-first crawl from start_url, collecting menu
-// entries whose title or URL matches pattern (substring or * glob, case
-// insensitive). Visited URLs are deduplicated and terminal/search links are
-// never dialed.
+// entries whose title or URL matches pattern (substring, * glob, or regex when
+// opts.regex is set). Visited URLs are deduplicated and terminal/search links
+// are never dialed.
 pub fn (c Client) find(start_url string, pattern string, opts FindOptions) !FindResult {
+	matcher := build_matcher(pattern, opts.regex)!
 	start := parse_gopher_url(start_url)!
 	mut max_depth := opts.max_depth
 	if max_depth <= 0 {
@@ -397,7 +496,7 @@ pub fn (c Client) find(start_url string, pattern string, opts FindOptions) !Find
 			encoding:  'auto'
 		}
 		res := c.fetch(node.url, fetch_opts) or { continue }
-		mut matched := pattern_match(pattern, node.url)
+		mut matched := matcher.matches(node.url)
 		mut snippet := ''
 		if opts.include_content {
 			if r := res.read {
@@ -407,7 +506,7 @@ pub fn (c Client) find(start_url string, pattern string, opts FindOptions) !Find
 				} else {
 					snippet = body
 				}
-				if pattern_match(pattern, body) {
+				if matcher.matches(body) {
 					matched = true
 				}
 			}
@@ -419,7 +518,7 @@ pub fn (c Client) find(start_url string, pattern string, opts FindOptions) !Find
 					skipped_hosts++
 					continue
 				}
-				if pattern_match(pattern, item.name) || pattern_match(pattern, item.url) {
+				if matcher.matches(item.name) || matcher.matches(item.url) {
 					matches << FindMatch{
 						url:       item.url
 						item_type: item.type_char
@@ -510,17 +609,4 @@ pub fn pattern_match(pattern string, text string) bool {
 		return false
 	}
 	return true
-}
-
-fn latin1_to_utf8(data string) string {
-	mut out := strings.Builder{}
-	for b in data.bytes() {
-		if b < 0x80 {
-			out.write_u8(b)
-		} else {
-			out.write_u8(0xC0 | (b >> 6))
-			out.write_u8(0x80 | (b & 0x3F))
-		}
-	}
-	return out.str()
 }

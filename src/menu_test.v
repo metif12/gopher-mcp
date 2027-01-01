@@ -53,7 +53,7 @@ fn test_parse_plus_blocks() {
 		'Admin: test\r\n' +
 		'.\r\n' +
 		'.\r\n'
-	res := parse_plus(raw, 100)!
+	res := parse_plus(raw, 100, 'ex.org', 70)!
 	assert res.status == `+`
 	assert res.message == 'OK'
 	assert res.blocks.len == 2
@@ -63,7 +63,7 @@ fn test_parse_plus_blocks() {
 	assert res.blocks[1].name == '+ADMIN:'
 	assert !res.truncated
 
-	fallback := parse_plus('!\tnot Gopher+\r\n', 100)!
+	fallback := parse_plus('!\tnot Gopher+\r\n', 100, 'ex.org', 70)!
 	assert fallback.status == `!`
 	assert fallback.message == 'not Gopher+'
 	assert fallback.blocks.len == 0

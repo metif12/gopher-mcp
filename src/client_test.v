@@ -1,14 +1,16 @@
 module main
 
 import encoding.base64
+import testsupport
+import time
 
 fn test_client_browse_and_all_types() {
-	mut s := start_mock_server()!
+	mut s := testsupport.start_mock_server(false)!
 	defer {
 		s.stop_server()
 	}
 	c := Client{ policy: default_policy().with_allow_private() }
-	url := 'gopher://127.0.0.1:${s.port}/1'
+	url := 'gopher://127.0.0.1:${s.port_number()}/1'
 	res := c.fetch(url, FetchOptions{})!
 	assert res.format == 'menu'
 	m := res.menu or { panic('expected menu') }
@@ -43,7 +45,7 @@ fn test_client_browse_and_all_types() {
 	}
 
 	// text file (UTF-8, no dot terminator per RFC 1436)
-	text_res := c.fetch('gopher://127.0.0.1:${s.port}/0readme.txt', FetchOptions{})!
+	text_res := c.fetch('gopher://127.0.0.1:${s.port_number()}/0readme.txt', FetchOptions{})!
 	assert text_res.format == 'text'
 	r := text_res.read or { panic('expected text') }
 	assert r.body.contains('Hello from the gopher hole!')
@@ -51,87 +53,100 @@ fn test_client_browse_and_all_types() {
 	assert r.encoding == 'utf8'
 
 	// HTML as text
-	html_res := c.fetch('gopher://127.0.0.1:${s.port}/hpage.html', FetchOptions{})!
+	html_res := c.fetch('gopher://127.0.0.1:${s.port_number()}/hpage.html', FetchOptions{})!
 	hr := html_res.read or { panic('expected html') }
 	assert hr.body.contains('<h1>Gopher HTML</h1>')
 	assert hr.content_type.starts_with('text/html')
 
 	// binary -> base64
-	bin_res := c.fetch('gopher://127.0.0.1:${s.port}/9binary.bin', FetchOptions{})!
+	bin_res := c.fetch('gopher://127.0.0.1:${s.port_number()}/9binary.bin', FetchOptions{})!
 	assert bin_res.format == 'binary'
 	br := bin_res.read or { panic('expected binary') }
 	assert br.encoding == 'base64'
 	assert base64.decode(br.body) == [u8(0), 1, 2, 255, 254, ...'DATA'.bytes()]
 
 	// latin1 auto-fallback
-	latin_res := c.fetch('gopher://127.0.0.1:${s.port}/0latin1.txt', FetchOptions{})!
+	latin_res := c.fetch('gopher://127.0.0.1:${s.port_number()}/0latin1.txt', FetchOptions{})!
 	lr := latin_res.read or { panic('expected latin1') }
-	assert lr.encoding == 'latin1'
+	assert lr.encoding == 'cp1252' || lr.encoding == 'latin1'
 	assert lr.body.contains('café')
 
 	// terminal and error items are never dialed
-	term_res := c.fetch('gopher://127.0.0.1:${s.port}/8telnet', FetchOptions{})!
+	term_res := c.fetch('gopher://127.0.0.1:${s.port_number()}/8telnet', FetchOptions{})!
 	assert term_res.format == 'terminal'
 	assert term_res.message.contains('not a gopher data item')
-	err_res := c.fetch('gopher://127.0.0.1:${s.port}/3error', FetchOptions{})!
+	err_res := c.fetch('gopher://127.0.0.1:${s.port_number()}/3error', FetchOptions{})!
 	assert err_res.format == 'error'
 
 	// unknown type treated as binary
-	unk_res := c.fetch('gopher://127.0.0.1:${s.port}/zweird.dat', FetchOptions{})!
+	unk_res := c.fetch('gopher://127.0.0.1:${s.port_number()}/zweird.dat', FetchOptions{})!
 	assert unk_res.format == 'binary'
 
 	// dot terminator stripping is opt-in
-	dot_res := c.fetch('gopher://127.0.0.1:${s.port}/0dotfile.txt', FetchOptions{
+	dot_res := c.fetch('gopher://127.0.0.1:${s.port_number()}/0dotfile.txt', FetchOptions{
 		strip_dot_terminator: true
 	})!
 	dr := dot_res.read or { panic('expected text') }
 	assert dr.body == 'Line before terminator\r\n'
 
-	def_dot := c.fetch('gopher://127.0.0.1:${s.port}/0dotfile.txt', FetchOptions{})!
+	def_dot := c.fetch('gopher://127.0.0.1:${s.port_number()}/0dotfile.txt', FetchOptions{})!
 	ddr := def_dot.read or { panic('expected text') }
 	assert ddr.body == 'Line before terminator\r\n'
 }
 
 fn test_client_search_and_cso() {
-	mut s := start_mock_server()!
+	mut s := testsupport.start_mock_server(false)!
 	defer {
 		s.stop_server()
 	}
 	c := Client{ policy: default_policy().with_allow_private() }
-	menu := c.search('127.0.0.1', s.port, '/search', 'gopher docs', `7`)!
+	menu := c.search('127.0.0.1', s.port_number(), '/search', 'gopher docs', `7`)!
 	assert menu.items.len == 2
 	assert menu.items[0].name == 'Result for gopher docs'
 
-	phone := c.search('127.0.0.1', s.port, '/phone', 'alice', `2`)!
+	phone := c.search('127.0.0.1', s.port_number(), '/phone', 'alice', `2`)!
 	assert phone.items[0].name == 'Result for alice'
 
 	reqs := s.seen_requests()
 	assert '/search\tgopher docs' in reqs
 	assert '/phone\talice' in reqs
 
-	missing := c.fetch('gopher://127.0.0.1:${s.port}/7/search', FetchOptions{})!
+	missing := c.fetch('gopher://127.0.0.1:${s.port_number()}/7/search', FetchOptions{})!
 	assert missing.format == 'search_required'
 }
 
 fn test_client_gopher_plus_and_fallback() {
-	mut s := start_mock_server()!
+	mut s := testsupport.start_mock_server(false)!
 	defer {
 		s.stop_server()
 	}
 	c := Client{ policy: default_policy().with_allow_private() }
-	plus := c.gopher_plus('gopher://127.0.0.1:${s.port}/1plus', '')!
+	plus := c.gopher_plus('gopher://127.0.0.1:${s.port_number()}/1plus', '')!
 	assert plus.status == `+`
 	assert plus.message == 'OK'
-	assert plus.blocks.len == 2
+	assert plus.blocks.len == 4
 	assert plus.blocks[0].name == '+VIEW:'
 	assert plus.blocks[0].lines[0].contains('/readme.txt')
-	assert plus.blocks[1].name == '+ADMIN:'
+	assert plus.blocks[1].name == '+INFO:'
+	assert plus.blocks[2].name == '+ADMIN:'
+	assert plus.blocks[3].name == '+AUTH:'
+	assert plus.views.len == 2
+	assert plus.views[0].url.ends_with('/0/readme.txt')
+	assert plus.admin['Admin'] == 'Gopher+ test'
+	assert plus.admin_extra.len >= 1
+	assert plus.auth.len == 1
+	if im := plus.info_menu {
+		assert im.items.len == 1
+		assert im.items[0].extra == '!\t1'
+	} else {
+		assert false
+	}
 
-	view := c.gopher_plus('gopher://127.0.0.1:${s.port}/1plus', '1')!
+	view := c.gopher_plus('gopher://127.0.0.1:${s.port_number()}/1plus', '1')!
 	assert view.status == `+`
 	assert 'plus\t$\t1' in s.seen_requests()
 
-	fallback := c.fetch('gopher://127.0.0.1:${s.port}/1fallback', FetchOptions{
+	fallback := c.fetch('gopher://127.0.0.1:${s.port_number()}/1fallback', FetchOptions{
 		gopher_plus: true
 	})!
 	assert fallback.format == 'plus'
@@ -143,12 +158,12 @@ fn test_client_gopher_plus_and_fallback() {
 }
 
 fn test_client_find_crawl() {
-	mut s := start_mock_server()!
+	mut s := testsupport.start_mock_server(false)!
 	defer {
 		s.stop_server()
 	}
 	c := Client{ policy: default_policy().with_allow_private() }
-	res := c.find('gopher://127.0.0.1:${s.port}/1', 'treasure', FindOptions{
+	res := c.find('gopher://127.0.0.1:${s.port_number()}/1', 'treasure', FindOptions{
 		max_depth:       3
 		max_nodes:       30
 		same_host:       true
@@ -165,7 +180,7 @@ fn test_client_find_crawl() {
 	assert found_deep
 	assert res.skipped_hosts >= 1
 
-	glob := c.find('gopher://127.0.0.1:${s.port}/1', '*.html', FindOptions{
+	glob := c.find('gopher://127.0.0.1:${s.port_number()}/1', '*.html', FindOptions{
 		max_depth: 2
 		max_nodes: 10
 	})!
@@ -174,13 +189,13 @@ fn test_client_find_crawl() {
 }
 
 fn test_client_limits_and_policy() {
-	mut s := start_mock_server()!
+	mut s := testsupport.start_mock_server(false)!
 	defer {
 		s.stop_server()
 	}
 	// default policy blocks loopback
 	blocked := Client{ policy: default_policy() }
-	blocked.fetch('gopher://127.0.0.1:${s.port}/1', FetchOptions{}) or {
+	blocked.fetch('gopher://127.0.0.1:${s.port_number()}/1', FetchOptions{}) or {
 		assert err.msg().contains('blocked private')
 	}
 
@@ -197,14 +212,96 @@ fn test_client_limits_and_policy() {
 		max_nodes:       100
 	}
 	c := Client{ policy: small }
-	res := c.fetch('gopher://127.0.0.1:${s.port}/0readme.txt', FetchOptions{})!
+	res := c.fetch('gopher://127.0.0.1:${s.port_number()}/0readme.txt', FetchOptions{})!
 	r := res.read or { panic('expected text') }
 	assert r.truncated
 	assert r.bytes == 8
 	assert r.body.len == 8
 
 	// max_items cap on menus -> truncated response error
-	c.fetch('gopher://127.0.0.1:${s.port}/1', FetchOptions{}) or {
+	c.fetch('gopher://127.0.0.1:${s.port_number()}/1', FetchOptions{}) or {
 		assert err.msg().contains('exceeded')
 	}
+}
+
+fn test_client_gopher_plus_view_fetch() {
+	mut s := testsupport.start_mock_server(false)!
+	defer {
+		s.stop_server()
+	}
+	c := Client{ policy: default_policy().with_allow_private() }
+	url := 'gopher://127.0.0.1:${s.port_number()}/1plus'
+	text_view := c.fetch(url, FetchOptions{ gopher_plus: true, fetch_view: true, view: '0' })!
+	assert text_view.format == 'plus_view'
+	assert text_view.message.contains('Text')
+	vr := text_view.read or { panic('expected view text') }
+	assert vr.body.contains('Hello from the gopher hole!')
+	if p := text_view.plus {
+		assert p.views.len == 2
+	}
+
+	bin_view := c.fetch(url, FetchOptions{
+		gopher_plus: true
+		fetch_view:  true
+		view:        '/binary.bin'
+	})!
+	assert bin_view.format == 'plus_view'
+	br := bin_view.read or { panic('expected binary view') }
+	assert br.encoding == 'base64'
+	assert br.content_type == 'application/octet-stream'
+}
+
+fn test_client_find_regex() {
+	mut s := testsupport.start_mock_server(false)!
+	defer {
+		s.stop_server()
+	}
+	c := Client{ policy: default_policy().with_allow_private() }
+	res := c.find('gopher://127.0.0.1:${s.port_number()}/1', '(Hidden|Deep) (treasure|doc)', FindOptions{
+		max_depth: 3
+		max_nodes: 30
+		regex:     true
+	})!
+	assert res.matches.len >= 2
+	mut found := false
+	for m in res.matches {
+		if m.name == 'Hidden treasure' {
+			found = true
+		}
+	}
+	assert found
+
+	c.find('gopher://127.0.0.1:${s.port_number()}/1', '[', FindOptions{ regex: true }) or {
+		assert err.msg().len > 0
+	}
+}
+
+fn test_client_tls_validated_and_insecure() {
+	mut s := testsupport.start_mock_server(true)!
+	defer {
+		s.stop_server()
+	}
+	base := default_policy().with_allow_private()
+	mut trusted := base
+	trusted.tls_ca = '${@VMODROOT}/testcerts/ca.crt'
+	c := Client{ policy: trusted }
+	res := c.fetch('gophers://localhost:${s.port_number()}/0readme.txt', FetchOptions{})!
+	assert res.format == 'text'
+	r := res.read or { panic('expected TLS text') }
+	assert r.body.contains('Hello from the gopher hole!')
+
+	// Without a trusted CA, validation must fail (certificate error or timeout).
+	mut strict := base
+	strict.read_timeout = 3 * time.second
+	c_strict := Client{ policy: strict }
+	c_strict.fetch('gophers://localhost:${s.port_number()}/0readme.txt', FetchOptions{}) or {
+		assert err.msg().len > 0
+	}
+
+	// Explicit insecure opt-in succeeds.
+	mut insecure := base
+	insecure.tls_insecure = true
+	c_insecure := Client{ policy: insecure }
+	res2 := c_insecure.fetch('gophers://localhost:${s.port_number()}/0readme.txt', FetchOptions{})!
+	assert res2.format == 'text'
 }

@@ -1,5 +1,7 @@
 module main
 
+import testsupport
+
 fn test_private_ip_detection() {
 	for ip in [
 		'127.0.0.1',
@@ -54,12 +56,12 @@ fn test_policy_check_target() {
 }
 
 fn test_read_capped_truncation_and_dot() {
-	mut s := start_mock_server()!
+	mut s := testsupport.start_mock_server(false)!
 	defer {
 		s.stop_server()
 	}
 	p := default_policy().with_allow_private()
-	mut conn := p.dial_conn('127.0.0.1', s.port, false)!
+	mut conn := p.dial_conn('127.0.0.1', s.port_number(), false)!
 	defer {
 		conn.close()
 	}
@@ -69,7 +71,7 @@ fn test_read_capped_truncation_and_dot() {
 	assert truncated
 	assert data.len == 10
 
-	mut conn2 := p.dial_conn('127.0.0.1', s.port, false)!
+	mut conn2 := p.dial_conn('127.0.0.1', s.port_number(), false)!
 	defer {
 		conn2.close()
 	}
@@ -78,7 +80,7 @@ fn test_read_capped_truncation_and_dot() {
 	assert plain.ends_with('.\r\n')
 	assert plain.contains('Line before terminator')
 
-	mut conn3 := p.dial_conn('127.0.0.1', s.port, false)!
+	mut conn3 := p.dial_conn('127.0.0.1', s.port_number(), false)!
 	defer {
 		conn3.close()
 	}

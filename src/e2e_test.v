@@ -3,6 +3,7 @@ module main
 
 import json2
 import os
+import testsupport
 import time
 
 struct RpcSession {
@@ -91,13 +92,6 @@ fn (mut s RpcSession) close() {
 	s.proc.close()
 }
 
-fn rpc_line(id int, method string, params string) string {
-	if params == '' {
-		return '{"jsonrpc":"2.0","id":${id},"method":"${method}"}'
-	}
-	return '{"jsonrpc":"2.0","id":${id},"method":"${method}","params":${params}}'
-}
-
 fn response_text(line string) !string {
 	env := json2.decode[RpcEnvelope](line)!
 	if env.result.content.len > 0 {
@@ -124,7 +118,7 @@ fn response_prompt_text(line string) !string {
 }
 
 fn test_mcp_stdio_end_to_end() {
-	mut server := start_mock_server()!
+	mut server := testsupport.start_mock_server(false)!
 	defer {
 		server.stop_server()
 	}
@@ -132,12 +126,12 @@ fn test_mcp_stdio_end_to_end() {
 	defer {
 		sess.close()
 	}
-	init_res := sess.request(rpc_line(1, 'initialize', '{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}'))!
+	init_res := sess.request(testsupport.rpc_line(1, 'initialize', '{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}'))!
 	assert init_res.contains('"id":1')
 	assert init_res.contains('gopher-mcp')
 	sess.proc.stdin_write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
 
-	list_res := sess.request(rpc_line(2, 'tools/list', '{}'))!
+	list_res := sess.request(testsupport.rpc_line(2, 'tools/list', '{}'))!
 	for tool in [
 		'gopher_fetch',
 		'gopher_browse',
@@ -145,51 +139,89 @@ fn test_mcp_stdio_end_to_end() {
 		'gopher_search',
 		'gopher_find',
 		'gopher_info',
+		'gopher_cso',
 		'gopher_types',
 	] {
 		assert list_res.contains('"${tool}"'), 'missing tool ${tool}'
 	}
 
-	base := 'gopher://127.0.0.1:${server.port}/1'
+	base := 'gopher://127.0.0.1:${server.port_number()}/1'
 
-	fetch_menu := response_text(sess.request(rpc_line(3, 'tools/call', '{"name":"gopher_fetch","arguments":{"url":"${base}"}}'))!)!
+	fetch_menu := response_text(sess.request(testsupport.rpc_line(3, 'tools/call', '{"name":"gopher_fetch","arguments":{"url":"${base}"}}'))!)!
 	assert fetch_menu.contains('/readme.txt')
 
-	browse := response_text(sess.request(rpc_line(4, 'tools/call', '{"name":"gopher_browse","arguments":{"host":"127.0.0.1","port":${server.port},"format":"json"}}'))!)!
+	browse := response_text(sess.request(testsupport.rpc_line(4, 'tools/call', '{"name":"gopher_browse","arguments":{"host":"127.0.0.1","port":${server.port_number()},"format":"json"}}'))!)!
 	assert browse.contains('"items"')
 	assert browse.contains('"kind":"directory"')
 
-	read := response_text(sess.request(rpc_line(5, 'tools/call', '{"name":"gopher_read","arguments":{"host":"127.0.0.1","port":${server.port},"selector":"/readme.txt"}}'))!)!
+	read := response_text(sess.request(testsupport.rpc_line(5, 'tools/call', '{"name":"gopher_read","arguments":{"host":"127.0.0.1","port":${server.port_number()},"selector":"/readme.txt"}}'))!)!
 	assert read.contains('Hello from the gopher hole!')
 
-	binary := response_text(sess.request(rpc_line(6, 'tools/call', '{"name":"gopher_fetch","arguments":{"url":"gopher://127.0.0.1:${server.port}/9binary.bin","format":"json"}}'))!)!
+	binary := response_text(sess.request(testsupport.rpc_line(6, 'tools/call', '{"name":"gopher_fetch","arguments":{"url":"gopher://127.0.0.1:${server.port_number()}/9binary.bin","format":"json"}}'))!)!
 	assert binary.contains('"encoding":"base64"')
 	assert binary.contains('AAEC//5EQVRB')
 
-	search := response_text(sess.request(rpc_line(7, 'tools/call', '{"name":"gopher_search","arguments":{"host":"127.0.0.1","port":${server.port},"selector":"/search","query":"docs"}}'))!)!
+	search := response_text(sess.request(testsupport.rpc_line(7, 'tools/call', '{"name":"gopher_search","arguments":{"host":"127.0.0.1","port":${server.port_number()},"selector":"/search","query":"docs"}}'))!)!
 	assert search.contains('Result for docs')
 
-	find := response_text(sess.request(rpc_line(8, 'tools/call', '{"name":"gopher_find","arguments":{"url":"${base}","pattern":"treasure","max_depth":3,"format":"json"}}'))!)!
+	find := response_text(sess.request(testsupport.rpc_line(8, 'tools/call', '{"name":"gopher_find","arguments":{"url":"${base}","pattern":"treasure","max_depth":3,"format":"json"}}'))!)!
 	assert find.contains('/0/nested.txt')
 	assert find.contains('"visited"')
 
-	info := response_text(sess.request(rpc_line(9, 'tools/call', '{"name":"gopher_info","arguments":{"url":"${base}plus"}}'))!)!
+	info := response_text(sess.request(testsupport.rpc_line(9, 'tools/call', '{"name":"gopher_info","arguments":{"url":"${base}plus"}}'))!)!
 	assert info.contains('+VIEW:')
 	assert info.contains('+ADMIN:')
 
-	types := response_text(sess.request(rpc_line(10, 'tools/call', '{"name":"gopher_types","arguments":{}}'))!)!
+	types := response_text(sess.request(testsupport.rpc_line(10, 'tools/call', '{"name":"gopher_types","arguments":{}}'))!)!
 	assert types.contains('Gopher+')
 	assert types.contains('private_allowed=true')
 
-	res := response_resource_text(sess.request(rpc_line(11, 'resources/read', '{"uri":"gopher://127.0.0.1:${server.port}/0readme.txt"}'))!)!
+	res := response_resource_text(sess.request(testsupport.rpc_line(11, 'resources/read', '{"uri":"gopher://127.0.0.1:${server.port_number()}/0readme.txt"}'))!)!
 	assert res.contains('Hello from the gopher hole!')
 
-	prompt := response_prompt_text(sess.request(rpc_line(12, 'prompts/get', '{"name":"explore-hole","arguments":{"url":"${base}"}}'))!)!
+	prompt := response_prompt_text(sess.request(testsupport.rpc_line(12, 'prompts/get', '{"name":"explore-hole","arguments":{"url":"${base}"}}'))!)!
 	assert prompt.contains('gopher_browse')
+
+	cso := response_text(sess.request(testsupport.rpc_line(13, 'tools/call', '{"name":"gopher_cso","arguments":{"host":"127.0.0.1","port":${server.port_number()},"query":"alice","format":"json"}}'))!)!
+	assert cso.contains('"alice@example.org"')
+	assert cso.contains('"format":"bucktooth"')
+
+	view := response_text(sess.request(testsupport.rpc_line(14, 'tools/call', '{"name":"gopher_info","arguments":{"url":"${base}plus","fetch_view":true,"view":"0","format":"json"}}'))!)!
+	assert view.contains('"format":"plus_view"')
+	assert view.contains('Hello from the gopher hole!')
+
+	rx := response_text(sess.request(testsupport.rpc_line(15, 'tools/call', '{"name":"gopher_find","arguments":{"url":"${base}","pattern":"(Hidden|Deep) (treasure|doc)","regex":true,"max_depth":3,"format":"json"}}'))!)!
+	assert rx.contains('Hidden treasure')
+
+	cp := response_text(sess.request(testsupport.rpc_line(16, 'tools/call', '{"name":"gopher_read","arguments":{"host":"127.0.0.1","port":${server.port_number()},"selector":"/cp1252.txt","encoding":"cp1252"}}'))!)!
+	assert cp.contains('10€')
+
+	png := response_text(sess.request(testsupport.rpc_line(17, 'tools/call', '{"name":"gopher_fetch","arguments":{"url":"gopher://127.0.0.1:${server.port_number()}/9logo.png","format":"json"}}'))!)!
+	assert png.contains('"content_type":"image/png"')
+}
+
+fn test_mcp_tls_over_stdio() {
+	mut server := testsupport.start_mock_server(true)!
+	defer {
+		server.stop_server()
+	}
+	mut sess := start_rpc_session([
+		'--allow-private'
+		'--tls-ca'
+		'${@VMODROOT}/testcerts/ca.crt'
+	]) or { panic(err.msg()) }
+	defer {
+		sess.close()
+	}
+	_ := sess.request(testsupport.rpc_line(1, 'initialize', '{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"tls-test","version":"1.0"}}'))!
+	sess.proc.stdin_write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+	call := '{"name":"gopher_fetch","arguments":{"url":"gophers://localhost:${server.port_number()}/0readme.txt"}}'
+	text := response_text(sess.request(testsupport.rpc_line(2, 'tools/call', call))!)!
+	assert text.contains('Hello from the gopher hole!')
 }
 
 fn test_mcp_denies_private_by_default() {
-	mut server := start_mock_server()!
+	mut server := testsupport.start_mock_server(false)!
 	defer {
 		server.stop_server()
 	}
@@ -197,9 +229,9 @@ fn test_mcp_denies_private_by_default() {
 	defer {
 		sess.close()
 	}
-	_ := sess.request(rpc_line(1, 'initialize', '{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}'))!
+	_ := sess.request(testsupport.rpc_line(1, 'initialize', '{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}'))!
 	sess.proc.stdin_write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-	line := sess.request(rpc_line(2, 'tools/call', '{"name":"gopher_browse","arguments":{"host":"127.0.0.1","port":${server.port}}}'))!
+	line := sess.request(testsupport.rpc_line(2, 'tools/call', '{"name":"gopher_browse","arguments":{"host":"127.0.0.1","port":${server.port_number()}}}'))!
 	env := json2.decode[RpcEnvelope](line)!
 	assert env.result.is_error
 	assert env.result.content[0].text.contains('blocked private')

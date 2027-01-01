@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install V
+        uses: vlang/setup-v@v2
+        with:
+          version: master
+      - name: Build
+        run: v -o gopher-mcp src
+      - name: Verify formatting
+        run: v fmt -verify $(find src -name '*.v' | sort)
+      - name: Run tests
+        run: v -silent test src

@@ -14,6 +14,8 @@ jobs:
         with:
           # Pinned to the V commit whose vlib/mcp API this project targets.
           version: 54f5fa697fa1dc71d601783d87b7f857d33d6c05
+      - name: Install gopher package
+        run: v install metif12.gopher
       - name: Build
         run: v -o gopher-mcp src
       - name: Verify formatting

@@ -1,11 +1,12 @@
 // Optional HTTP-to-Gopher gateway (--gateway <addr>), independent of MCP.
 module main
 
+import metif12.gopher
 import net.http
 import strings
 
 pub struct GatewayHandler {
-	policy Policy
+	policy gopher.Policy
 }
 
 fn query_value(raw_url string, key string) string {
@@ -16,7 +17,7 @@ fn query_value(raw_url string, key string) string {
 	for pair in parts[1].split('&') {
 		kv := pair.split_nth('=', 2)
 		if kv.len == 2 && kv[0] == key {
-			return percent_decode(kv[1].replace('+', ' ')) or { return '' }
+			return gopher.percent_decode(kv[1].replace('+', ' ')) or { return '' }
 		}
 	}
 	return ''
@@ -49,8 +50,8 @@ pub fn (mut h GatewayHandler) handle(req http.Request) http.Response {
 	if format == '' {
 		format = 'text'
 	}
-	c := Client{ policy: h.policy }
-	res := c.fetch(raw_url, FetchOptions{}) or {
+	c := gopher.Client{ policy: h.policy }
+	res := c.fetch(raw_url, gopher.FetchOptions{}) or {
 		return gateway_response(502, 'gopher error: ${err.msg()}\n', 'text/plain; charset=utf-8')
 	}
 	if format == 'json' {
@@ -61,7 +62,7 @@ pub fn (mut h GatewayHandler) handle(req http.Request) http.Response {
 	return gateway_response(200, b.str(), 'text/plain; charset=utf-8')
 }
 
-pub fn run_gateway(addr string, policy Policy) {
+pub fn run_gateway(addr string, policy gopher.Policy) {
 	mut handler := GatewayHandler{ policy: policy }
 	mut srv := &http.Server{
 		addr:                 addr

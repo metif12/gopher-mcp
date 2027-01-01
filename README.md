@@ -3,13 +3,16 @@
 An MCP server in V for agents to search, browse and read gopher holes over
 **RFC 1436**, **Gopher+**, **CSO phone books** and **gophers:// (TLS)**.
 
-Built on V's native `vlib/mcp` (JSON-RPC 2.0, stdio and Streamable HTTP).
+Built on V's native `vlib/mcp` (JSON-RPC 2.0, stdio and Streamable HTTP) and the
+reusable [`metif12.gopher`](https://github.com/metif12/gopher) protocol package.
 
 ## Build
 
-Use the V compiler whose tree contains `vlib/mcp` (here `C:\Users\MR\Projects\v`):
+Install the protocol package from VPM, then build with the V compiler whose tree
+contains `vlib/mcp` (here `C:\Users\MR\Projects\v`):
 
 ```powershell
+& 'C:\Users\MR\Projects\v\vnew.exe' install metif12.gopher
 $env:TMPDIR = 'C:\Users\MR\AppData\Local\Temp\opencode\gopher-mcp'
 $env:VJOBS  = '4'
 & 'C:\Users\MR\Projects\v\vnew.exe' -o gopher-mcp.exe src
@@ -136,9 +139,9 @@ The same binary supports direct commands for debugging:
 
 ## Tests
 
-Unit tests, an in-process mock gopher / CSO / SOCKS5 / TLS server
-(`src/testsupport/mock.v`, certificates in `testcerts/`), and stdio + HTTP MCP
-end-to-end plus gateway tests:
+End-to-end stdio + HTTP MCP and gateway tests backed by the in-process
+gopher / CSO / SOCKS5 / TLS mock server from `metif12.gopher` (certificates in
+`testcerts/`):
 
 ```powershell
 & 'C:\Users\MR\Projects\v\vnew.exe' -o gopher-mcp.exe src

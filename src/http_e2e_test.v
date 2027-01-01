@@ -1,6 +1,7 @@
 // End-to-end test of the Streamable HTTP MCP transport.
 module main
 
+import metif12.gopher
 import net.http
 import os
 import testsupport
@@ -40,11 +41,11 @@ fn http_rpc(url string, payload string, session_id string) !(string, string) {
 }
 
 fn test_mcp_streamable_http_end_to_end() {
-	mut gopher := testsupport.start_mock_server(false)!
+	mut hole := gopher.start_mock_server(false)!
 	defer {
-		gopher.stop_server()
+		hole.stop_server()
 	}
-	port := testsupport.free_port() or { panic(err.msg()) }
+	port := gopher.free_port() or { panic(err.msg()) }
 	bin := testsupport.mcp_bin_path()
 	mut proc := os.new_process(bin)
 	proc.set_args(['--allow-private', '--http', '127.0.0.1:${port}'])
@@ -76,7 +77,7 @@ fn test_mcp_streamable_http_end_to_end() {
 		_, _ = http_rpc(url, '{"jsonrpc":"2.0","method":"notifications/initialized"}', sid)!
 		tools, _ := http_rpc(url, testsupport.rpc_line(2, 'tools/list', '{}'), sid)!
 		assert tools.contains('gopher_cso')
-		call := '{"name":"gopher_read","arguments":{"host":"127.0.0.1","port":${gopher.port_number()},"selector":"/readme.txt"}}'
+		call := '{"name":"gopher_read","arguments":{"host":"127.0.0.1","port":${hole.port_number()},"selector":"/readme.txt"}}'
 		read, _ := http_rpc(url, testsupport.rpc_line(3, 'tools/call', call), sid)!
 		assert read.contains('Hello from the gopher hole!')
 		return

@@ -1,6 +1,7 @@
 // MCP server surface: tools, resource template and prompts for gopher holes.
 module main
 
+import metif12.gopher
 import json2
 import mcp
 import strings
@@ -77,39 +78,39 @@ pub mut:
 	item_type    string
 	kind         string
 	format       string
-	message      string     @[omitempty]
-	items        []MenuItem @[omitempty]
-	body         string     @[omitempty]
-	encoding     string     @[omitempty]
-	content_type string     @[omitempty]
+	message      string            @[omitempty]
+	items        []gopher.MenuItem @[omitempty]
+	body         string            @[omitempty]
+	encoding     string            @[omitempty]
+	content_type string            @[omitempty]
 	bytes        int
 	truncated    bool
-	plus_status  string            @[omitempty]
-	plus_message string            @[omitempty]
-	blocks       []PlusBlock       @[omitempty]
-	views        []MenuItem        @[omitempty]
-	admin        map[string]string @[omitempty]
-	auth         []PlusAuth        @[omitempty]
-	info_items   []PlusInfoItem    @[omitempty]
-	info_menu    []MenuItem        @[omitempty]
-	cso          ?CSOResult        @[omitempty]
+	plus_status  string                @[omitempty]
+	plus_message string                @[omitempty]
+	blocks       []gopher.PlusBlock    @[omitempty]
+	views        []gopher.MenuItem     @[omitempty]
+	admin        map[string]string     @[omitempty]
+	auth         []gopher.PlusAuth     @[omitempty]
+	info_items   []gopher.PlusInfoItem @[omitempty]
+	info_menu    []gopher.MenuItem     @[omitempty]
+	cso          ?gopher.CSOResult     @[omitempty]
 }
 
 struct FindJSON {
 	start_url     string
 	pattern       string
-	matches       []FindMatch
+	matches       []gopher.FindMatch
 	visited       int
 	truncated     bool
 	skipped_hosts int
 }
 
-pub fn client_from_env() Client {
-	p := policy_from_env()
+pub fn client_from_env() gopher.Client {
+	p := gopher.policy_from_env()
 	if p.cache_dir != '' {
-		return Client{ policy: p, cache: Cache{ dir: p.cache_dir, ttl: p.cache_ttl_s } }
+		return gopher.Client{ policy: p, cache: gopher.Cache{ dir: p.cache_dir, ttl: p.cache_ttl_s } }
 	}
-	return Client{ policy: p }
+	return gopher.Client{ policy: p }
 }
 
 fn tool_err(msg string) mcp.ToolResult {
@@ -137,7 +138,7 @@ fn port_from(arg ?int) u16 {
 	return u16(p)
 }
 
-fn render_fetch(res FetchResult, format string, max_items int) string {
+fn render_fetch(res gopher.FetchResult, format string, max_items int) string {
 	if format == 'json' {
 		mut out := FetchJSON{
 			url:       res.url
@@ -195,7 +196,7 @@ fn render_fetch(res FetchResult, format string, max_items int) string {
 	if res.format == 'menu' {
 		if m := res.menu {
 			b.write_string('items: ${m.items.len}\n')
-			b.write_string(render_menu(m, max_items, false))
+			b.write_string(gopher.render_menu(m, max_items, false))
 		}
 	} else if r := res.read {
 		if res.format == 'plus_view' {
@@ -215,7 +216,7 @@ fn render_fetch(res FetchResult, format string, max_items int) string {
 		b.write_string('Gopher+ status: ${int(p.status)} (${[p.status].bytestr()})\t${p.message}\n')
 		if p.views.len > 0 {
 			b.write_string('views: ${p.views.len}\n')
-			b.write_string(render_menu(Menu{ items: p.views }, 0, true))
+			b.write_string(gopher.render_menu(gopher.Menu{ items: p.views }, 0, true))
 		}
 		if p.admin.len > 0 {
 			b.write_string('admin:\n')
@@ -251,7 +252,7 @@ fn render_fetch(res FetchResult, format string, max_items int) string {
 		} else if im := p.info_menu {
 			if im.items.len > 0 {
 				b.write_string('+INFO: ${im.items.len} item(s)\n')
-				b.write_string(render_menu(im, 0, false))
+				b.write_string(gopher.render_menu(im, 0, false))
 			}
 		}
 		if res.format != 'plus_view' {
@@ -273,14 +274,14 @@ fn render_fetch(res FetchResult, format string, max_items int) string {
 
 fn fetch_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 	args := json2.decode[URLArgs](arguments) or { return tool_err('invalid arguments: ${err.msg()}') }
-	policy := policy_from_env()
-	c := Client{ policy: policy }
+	policy := gopher.policy_from_env()
+	c := gopher.Client{ policy: policy }
 	max_bytes := args.max_bytes or { 0 }
 	if max_bytes < 0 {
 		return tool_err('max_bytes must be >= 0')
 	}
 	fetch_view := args.fetch_view or { false }
-	res := c.fetch(args.url, FetchOptions{
+	res := c.fetch(args.url, gopher.FetchOptions{
 		encoding:             args.encoding or { 'auto' }
 		max_bytes:            max_bytes
 		strip_dot_terminator: args.strip_dot_terminator or { true }
@@ -309,7 +310,7 @@ fn browse_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 			items = items[..max_items]
 		}
 		return mcp.tool_text_result(json2.encode(FetchJSON{
-			url:       build_gopher_url(`1`, args.host, port, args.selector or { '' }, '')
+			url:       gopher.build_gopher_url(`1`, args.host, port, args.selector or { '' }, '')
 			item_type: '1'
 			kind:      'directory'
 			format:    'menu'
@@ -319,7 +320,7 @@ fn browse_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 	}
 	mut b := strings.Builder{}
 	b.write_string('gopher://${args.host}:${port}/1${args.selector or { '' }} (${menu.items.len} items)\n')
-	b.write_string(render_menu(menu, args.max_items or { 0 }, true))
+	b.write_string(gopher.render_menu(menu, args.max_items or { 0 }, true))
 	return mcp.tool_text_result(b.str())
 }
 
@@ -337,7 +338,7 @@ fn read_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 		return tool_err('scheme must be gopher or gophers')
 	}
 	selector := args.selector or { '' }
-	mut url := build_gopher_url(`0`, args.host, port, selector, '')
+	mut url := gopher.build_gopher_url(`0`, args.host, port, selector, '')
 	if scheme == 'gophers' {
 		url = 'gophers://' + url['gopher://'.len..]
 	}
@@ -346,7 +347,7 @@ fn read_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 	if max_bytes < 0 {
 		return tool_err('max_bytes must be >= 0')
 	}
-	res := c.fetch(url, FetchOptions{
+	res := c.fetch(url, gopher.FetchOptions{
 		encoding:             args.encoding or { 'auto' }
 		max_bytes:            max_bytes
 		strip_dot_terminator: args.strip_dot_terminator or { true }
@@ -394,9 +395,9 @@ fn search_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 			items = items[..max_items]
 		}
 		return mcp.tool_text_result(json2.encode(FetchJSON{
-			url:       build_gopher_url(item_type, args.host, port, args.selector or { '' }, args.query)
+			url:       gopher.build_gopher_url(item_type, args.host, port, args.selector or { '' }, args.query)
 			item_type: [item_type].bytestr()
-			kind:      type_kind(item_type)
+			kind:      gopher.type_kind(item_type)
 			format:    'menu'
 			items:     items
 			truncated: menu.truncated || (max_items > 0 && menu.items.len > max_items)
@@ -404,7 +405,7 @@ fn search_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 	}
 	mut b := strings.Builder{}
 	b.write_string('search "${args.query}" at gopher://${args.host}:${port}/${item_type}${args.selector or { '' }} (${menu.items.len} results)\n')
-	b.write_string(render_menu(menu, args.max_items or { 0 }, false))
+	b.write_string(gopher.render_menu(menu, args.max_items or { 0 }, false))
 	return mcp.tool_text_result(b.str())
 }
 
@@ -417,7 +418,7 @@ fn find_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 		return tool_err('pattern is required')
 	}
 	c := client_from_env()
-	res := c.find(args.url, args.pattern, FindOptions{
+	res := c.find(args.url, args.pattern, gopher.FindOptions{
 		max_depth:       args.max_depth or { 0 }
 		max_nodes:       args.max_nodes or { 0 }
 		same_host:       args.same_host or { true }
@@ -439,7 +440,7 @@ fn find_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 }
 
 // render_find formats a crawl result as agent-readable text.
-pub fn render_find(res FindResult) string {
+pub fn render_find(res gopher.FindResult) string {
 	mut b := strings.Builder{}
 	b.write_string('find "${res.pattern}" from ${res.start_url}: ${res.matches.len} match(es), ${res.visited} node(s) visited\n')
 	for m in res.matches {
@@ -464,7 +465,7 @@ fn info_tool(_ mcp.Context, arguments string) !mcp.ToolResult {
 	}
 	c := client_from_env()
 	fetch_view := args.fetch_view or { false }
-	res := c.fetch(args.url, FetchOptions{
+	res := c.fetch(args.url, gopher.FetchOptions{
 		gopher_plus: true
 		fetch_view:  fetch_view
 		view:        args.view or { '' }
@@ -511,10 +512,10 @@ fn types_tool(_ mcp.Context, _ string) !mcp.ToolResult {
 		`h`,
 		`i`,
 	] {
-		b.write_string('  ${[u8(ch)].bytestr()}  ${type_label(ch)} -> ${kind_action(type_kind(ch))}\n')
+		b.write_string('  ${[u8(ch)].bytestr()}  ${gopher.type_label(ch)} -> ${kind_action(gopher.type_kind(ch))}\n')
 	}
 	b.write_string('\nAlso supports Gopher+ ("\\t$" requests, +VIEW:/+INFO:/+ADMIN:/+AUTH: blocks and view fetching), CSO phone books (type 2), gophers:// (TLS, default port 443), SOCKS5 routing, magic-byte MIME detection, and encodings utf8/latin1/cp1252/cp437/cp1251/koi8-r/iso-8859-2/cp037/base64.\n')
-	b.write_string('Policy: ${policy_from_env().summary()}\n')
+	b.write_string('Policy: ${gopher.policy_from_env().summary()}\n')
 	return mcp.tool_text_result(b.str())
 }
 
@@ -559,7 +560,7 @@ fn kind_action(kind string) string {
 
 fn gopher_resource(_ mcp.Context, uri string) !mcp.ReadResourceResult {
 	c := client_from_env()
-	res := c.fetch(uri, FetchOptions{ max_bytes: 131072 }) or {
+	res := c.fetch(uri, gopher.FetchOptions{ max_bytes: 131072 }) or {
 		return mcp.ReadResourceResult{
 			contents: [mcp.ResourceContents{
 				uri:       uri

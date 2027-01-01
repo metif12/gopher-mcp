@@ -2,6 +2,7 @@
 module main
 
 import json2
+import metif12.gopher
 import os
 import testsupport
 import time
@@ -115,7 +116,7 @@ fn response_prompt_text(line string) !string {
 }
 
 fn test_mcp_stdio_end_to_end() {
-	mut server := testsupport.start_mock_server(false)!
+	mut server := gopher.start_mock_server(false)!
 	defer {
 		server.stop_server()
 	}
@@ -199,7 +200,7 @@ fn test_mcp_stdio_end_to_end() {
 }
 
 fn test_mcp_tls_over_stdio() {
-	mut server := testsupport.start_mock_server(true)!
+	mut server := gopher.start_mock_server(true)!
 	defer {
 		server.stop_server()
 	}
@@ -219,7 +220,7 @@ fn test_mcp_tls_over_stdio() {
 }
 
 fn test_mcp_cache_and_resume() {
-	mut server := testsupport.start_mock_server(false)!
+	mut server := gopher.start_mock_server(false)!
 	defer {
 		server.stop_server()
 	}
@@ -259,7 +260,7 @@ fn test_mcp_cache_and_resume() {
 }
 
 fn test_mcp_denies_private_by_default() {
-	mut server := testsupport.start_mock_server(false)!
+	mut server := gopher.start_mock_server(false)!
 	defer {
 		server.stop_server()
 	}

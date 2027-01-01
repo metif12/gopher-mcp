@@ -1,6 +1,7 @@
 // gopher-mcp: RFC 1436 + Gopher+ MCP server and CLI for agents.
 module main
 
+import metif12.gopher
 import mcp
 import net
 import os
@@ -35,7 +36,7 @@ Flags:
 ')
 }
 
-fn apply_env(p Policy) {
+fn apply_env(p gopher.Policy) {
 	if p.allow_private {
 		os.setenv('GOPHER_MCP_ALLOW_PRIVATE', '1', true)
 	}
@@ -64,7 +65,7 @@ fn apply_env(p Policy) {
 }
 
 fn main() {
-	mut p := policy_from_env()
+	mut p := gopher.policy_from_env()
 	mut http_addr := ''
 	mut gateway_addr := ''
 	mut positional := []string{}
@@ -140,9 +141,9 @@ fn main() {
 		spawn run_gateway(gateway_addr, p)
 	}
 	c := if p.cache_dir != '' {
-		Client{ policy: p, cache: Cache{ dir: p.cache_dir, ttl: p.cache_ttl_s } }
+		gopher.Client{ policy: p, cache: gopher.Cache{ dir: p.cache_dir, ttl: p.cache_ttl_s } }
 	} else {
-		Client{ policy: p }
+		gopher.Client{ policy: p }
 	}
 	match cmd {
 		'serve' {
@@ -193,7 +194,7 @@ fn serve_http_mcp(addr string) {
 	}
 }
 
-fn run_cli(cmd string, rest []string, c Client) {
+fn run_cli(cmd string, rest []string, c gopher.Client) {
 	if rest.len == 0 {
 		eprintln('${cmd} requires a gopher:// URL')
 		exit(2)
@@ -201,12 +202,12 @@ fn run_cli(cmd string, rest []string, c Client) {
 	url := rest[0]
 	match cmd {
 		'browse' {
-			res := c.fetch(url, FetchOptions{}) or { die(err.msg()) }
+			res := c.fetch(url, gopher.FetchOptions{}) or { die(err.msg()) }
 			println(render_fetch(res, 'text', 0))
 		}
 		'read' {
 			encoding := if rest.len > 1 { rest[1] } else { 'auto' }
-			res := c.fetch(url, FetchOptions{ encoding: encoding }) or { die(err.msg()) }
+			res := c.fetch(url, gopher.FetchOptions{ encoding: encoding }) or { die(err.msg()) }
 			println(render_fetch(res, 'text', 0))
 		}
 		'search' {
@@ -214,7 +215,7 @@ fn run_cli(cmd string, rest []string, c Client) {
 				eprintln('search requires <url> <query>')
 				exit(2)
 			}
-			res := c.fetch(url, FetchOptions{ query: rest[1] }) or { die(err.msg()) }
+			res := c.fetch(url, gopher.FetchOptions{ query: rest[1] }) or { die(err.msg()) }
 			println(render_fetch(res, 'text', 0))
 		}
 		'find' {
@@ -222,11 +223,11 @@ fn run_cli(cmd string, rest []string, c Client) {
 				eprintln('find requires <url> <pattern>')
 				exit(2)
 			}
-			res := c.find(url, rest[1], FindOptions{}) or { die(err.msg()) }
+			res := c.find(url, rest[1], gopher.FindOptions{}) or { die(err.msg()) }
 			println(render_find(res))
 		}
 		'info' {
-			res := c.fetch(url, FetchOptions{
+			res := c.fetch(url, gopher.FetchOptions{
 				gopher_plus: true
 				view:        if rest.len > 1 { rest[1] } else { '' }
 			}) or { die(err.msg()) }
